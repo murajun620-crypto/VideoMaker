@@ -1,7 +1,7 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=2';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=3';
-import { exportVideo } from './media-export.mjs?v=4';
-import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs';
+import { exportVideo } from './media-export.mjs?v=5';
+import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=2';
 import { setupUpdateCheck } from './update.mjs';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -27,7 +27,8 @@ const youtubeForm = byId('youtube-form');
 const youtubeClient = byId('youtube-client');
 const youtubeConsent = byId('youtube-consent');
 const titleInputs = ['event-title', 'round', 'opponent'].map(byId);
-const renderOptions = [titleDuration, byId('transition'), byId('resolution')];
+const encodingMode = byId('encoding-mode');
+const renderOptions = [titleDuration, byId('transition'), byId('resolution'), encodingMode];
 const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' });
 const timeSources = { recorded: '撮影日時', container: '動画の作成日時', modified: 'ファイルの更新日時' };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
@@ -80,6 +81,7 @@ function getOutputSettings() {
     titleDuration: Number(titleDuration.value),
     transitionDuration: Number(byId('transition').value),
     resolution: Number(byId('resolution').value),
+    encodingMode: encodingMode.value,
   };
 }
 
@@ -566,6 +568,7 @@ function restoreProject(project) {
   titleDuration.value = String(output.titleDuration);
   byId('transition').value = String(output.transitionDuration);
   byId('resolution').value = String(output.resolution);
+  encodingMode.value = output.encodingMode;
   clips = project.clips.map(({ path, selected }) => ({
     id: ++nextClipId, path, selected, file: null, timestamp: null, source: 'unknown',
   }));

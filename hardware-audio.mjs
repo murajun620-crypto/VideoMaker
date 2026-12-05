@@ -1,22 +1,22 @@
-import { EXPORT_FRAME_RATE as FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE } from './export-timeline.mjs';
+import { EXPORT_FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE } from './export-timeline.mjs?v=2';
 
-const SAMPLES_PER_FRAME = SAMPLE_RATE / FRAME_RATE;
 const CHANNELS = 2;
 const BIT_RATE = 160_000;
 const BATCH_SAMPLES = 4_096;
 const HALF_PI = Math.PI / 2;
 
 class ClipAudioReader {
-  constructor(media, clip, slot) {
+  constructor(media, clip, slot, frameRate) {
+    const samplesPerFrame = SAMPLE_RATE / frameRate;
     this.firstTimestamp = clip.firstTimestamp;
-    this.start = slot.startFrame * SAMPLES_PER_FRAME;
-    this.end = slot.endFrame * SAMPLES_PER_FRAME;
-    this.fadeIn = slot.fadeIn * SAMPLES_PER_FRAME;
-    this.fadeOut = slot.fadeOut * SAMPLES_PER_FRAME;
+    this.start = slot.startFrame * samplesPerFrame;
+    this.end = slot.endFrame * samplesPerFrame;
+    this.fadeIn = slot.fadeIn * samplesPerFrame;
+    this.fadeOut = slot.fadeOut * samplesPerFrame;
     this.fadeOutStart = this.end - this.start - this.fadeOut;
     this.iterator = new media.AudioSampleSink(clip.audioTrack).samples(
       this.firstTimestamp,
-      this.firstTimestamp + slot.frames / FRAME_RATE,
+      this.firstTimestamp + slot.frames / frameRate,
     );
     this.left = new Float32Array(0);
     this.right = new Float32Array(0);
@@ -118,18 +118,19 @@ export async function prepareHardwareAudio(media, clips) {
   const source = new media.AudioSampleSource({ codec: 'aac', bitrate: BIT_RATE });
   return {
     source,
-    async write(timeline) {
-      const total = timeline.totalFrames * SAMPLES_PER_FRAME;
+    async write(timeline, frameRate = EXPORT_FRAME_RATE) {
+      const samplesPerFrame = SAMPLE_RATE / frameRate;
+      const total = timeline.totalFrames * samplesPerFrame;
       const active = new Set();
       let nextClip = 0;
       try {
         for (let start = 0; start < total; start += BATCH_SAMPLES) {
           const end = Math.min(start + BATCH_SAMPLES, total);
           const count = end - start;
-          while (nextClip < clips.length && timeline.slots[nextClip].startFrame * SAMPLES_PER_FRAME < end) {
+          while (nextClip < clips.length && timeline.slots[nextClip].startFrame * samplesPerFrame < end) {
             const clip = clips[nextClip];
             const slot = timeline.slots[nextClip++];
-            if (clip.audioTrack) active.add(new ClipAudioReader(media, clip, slot));
+            if (clip.audioTrack) active.add(new ClipAudioReader(media, clip, slot, frameRate));
           }
 
           const data = new Float32Array(count * CHANNELS);

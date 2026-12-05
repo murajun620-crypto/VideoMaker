@@ -1,13 +1,22 @@
-import { prepareHardwareAudio } from './hardware-audio.mjs';
-import { EXPORT_FRAME_RATE, planExportTimeline } from './export-timeline.mjs';
+import { prepareHardwareAudio } from './hardware-audio.mjs?v=2';
+import { chooseExportFrameRate, planExportTimeline } from './export-timeline.mjs?v=2';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
 const MEDIABUNNY_URL = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/dist/bundles/mediabunny.min.mjs';
 
-function* sourceTimestamps(clip) {
-  for (let frame = 0; frame < clip.frames; frame++) {
-    yield clip.firstTimestamp + frame / EXPORT_FRAME_RATE;
+function* sourceTimestamps(clip, frames, frameRate) {
+  const lastReadableTime = Math.max(clip.firstTimestamp, clip.endTimestamp - 0.000001);
+  for (let frame = 0; frame < frames; frame++) {
+    // Sample the middle of the interval to avoid repeating a frame at rounded timestamp boundaries.
+    yield Math.min(clip.firstTimestamp + (frame + 0.5) / frameRate, lastReadableTime);
   }
+}
+
+function outputBitrate(height, frameRate) {
+  const highFrameRate = frameRate > 30;
+  if (height <= 480) return highFrameRate ? 4_000_000 : 2_500_000;
+  if (height <= 720) return highFrameRate ? 7_500_000 : 5_000_000;
+  return highFrameRate ? 12_000_000 : 8_000_000;
 }
 
 async function drawFrame(stream, context) {
@@ -23,7 +32,7 @@ async function drawFrame(stream, context) {
 }
 
 async function renderFrames({
-  media, clips, timeline, context, source, overlayImage, titleDuration, hardwareAcceleration, onProgress,
+  media, clips, timeline, frameRate, context, source, overlayImage, titleDuration, hardwareAcceleration, onProgress,
 }) {
   const { width, height } = context.canvas;
   const scratch = timeline.overlaps.some((overlap) => overlap > 0) ? new OffscreenCanvas(width, height) : null;
@@ -32,6 +41,9 @@ async function renderFrames({
 
   const active = [];
   const { totalFrames, slots } = timeline;
+  const duration = totalFrames / frameRate;
+  const frameDuration = 1 / frameRate;
+  const encodingStage = `動画を書き出し中（ハードウェア優先・${frameRate} fps）`;
   let nextClip = 0;
   const progressInterval = Math.max(1, Math.floor(totalFrames / 100));
 
@@ -42,9 +54,10 @@ async function renderFrames({
       }
       if (slots[nextClip]?.startFrame === frame) {
         const clip = clips[nextClip];
+        const slot = slots[nextClip];
         const sink = new media.VideoSampleSink(clip.track, { hardwareAcceleration });
-        const iterator = sink.samplesAtTimestamps(sourceTimestamps(clip));
-        active.push({ slot: slots[nextClip], iterator });
+        const iterator = sink.samplesAtTimestamps(sourceTimestamps(clip, slot.frames, frameRate));
+        active.push({ slot, iterator });
         nextClip++;
       }
 
@@ -57,9 +70,9 @@ async function renderFrames({
         context.globalAlpha = 1;
       }
 
-      const time = frame / EXPORT_FRAME_RATE;
+      const time = frame / frameRate;
       if (overlayImage) {
-        const opacity = getTitleOpacity(time, titleDuration, totalFrames / EXPORT_FRAME_RATE);
+        const opacity = getTitleOpacity(time, titleDuration, duration);
         if (opacity > 0) {
           context.globalAlpha = opacity;
           context.drawImage(overlayImage, 0, 0);
@@ -67,9 +80,9 @@ async function renderFrames({
         }
       }
 
-      await source.add(time, 1 / EXPORT_FRAME_RATE);
+      await source.add(time, frameDuration);
       if (frame % progressInterval === 0) {
-        onProgress(0.15 + 0.8 * (frame + 1) / totalFrames, '動画を書き出し中（ハードウェア優先）');
+        onProgress(0.15 + 0.8 * (frame + 1) / totalFrames, encodingStage);
       }
     }
     source.close();
@@ -94,11 +107,6 @@ export async function renderHardwareVideo({
 
   onProgress(0.02, 'ハードウェア変換に対応しているか確認中');
   const media = await import(MEDIABUNNY_URL);
-  const bitrate = height <= 480 ? 3_000_000 : height <= 720 ? 6_000_000 : 10_000_000;
-  const encoding = { bitrate, hardwareAcceleration, latencyMode: 'quality' };
-  if (!await media.canEncodeVideo('avc', { width, height, ...encoding })) {
-    throw new Error('H.264 encoding is unavailable for the requested hardware and dimensions.');
-  }
 
   const inputs = [];
   let output;
@@ -111,26 +119,34 @@ export async function renderHardwareVideo({
       const track = await input.getPrimaryVideoTrack();
       if (!track) throw new Error('The hardware path requires a video track.');
 
-      const [codec, hdr, color, config, first, end, audioTrack] = await Promise.all([
+      const [codec, hdr, color, config, first, endTimestamp, audioTrack, rate] = await Promise.all([
         track.getCodec(), track.hasHighDynamicRange(), track.getColorSpace(), track.getDecoderConfig(),
-        track.getFirstTimestamp(), track.computeDuration(), input.getPrimaryAudioTrack(),
+        track.getFirstTimestamp(), track.computeDuration(), input.getPrimaryAudioTrack(), track.computeFrameRateMetrics(),
       ]);
-      if ((codec !== 'avc' && codec !== 'hevc') || hdr || color.transfer === 'pq' || color.transfer === 'hlg') {
-        throw new Error('The hardware path requires SDR H.264 or HEVC video.');
+      // The browser's HEVC hardware path can reorder pictures, so HEVC uses the compatibility renderer.
+      if (codec !== 'avc' || hdr || color.transfer === 'pq' || color.transfer === 'hlg') {
+        throw new Error('The hardware path requires SDR H.264 video.');
       }
       if (!config || !(await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration })).supported) {
         throw new Error('One of the clips cannot be decoded with the requested hardware settings.');
       }
 
       const firstTimestamp = Math.max(0, first);
-      if (!Number.isFinite(firstTimestamp) || !Number.isFinite(end) || end <= firstTimestamp) {
+      if (!Number.isFinite(firstTimestamp) || !Number.isFinite(endTimestamp) || endTimestamp <= firstTimestamp) {
         throw new Error('One of the clips has no usable presentation duration.');
       }
-      const frames = Math.max(1, Math.round((end - firstTimestamp) * EXPORT_FRAME_RATE));
-      clips.push({ track, audioTrack, firstTimestamp, frames });
+      const frameRateEstimate = rate.bestGuessFrameRate || rate.averageFrameRate;
+      clips.push({ track, audioTrack, firstTimestamp, endTimestamp, frameRateEstimate });
     }
 
-    const timeline = planExportTimeline(clips.map(({ frames }) => frames), transitionDuration);
+    const frameRate = chooseExportFrameRate(clips.map((clip) => clip.frameRateEstimate));
+    const encoding = { bitrate: outputBitrate(height, frameRate), hardwareAcceleration, latencyMode: 'quality' };
+    if (!await media.canEncodeVideo('avc', { width, height, frameRate, ...encoding })) {
+      throw new Error('H.264 encoding is unavailable for the requested hardware, dimensions and frame rate.');
+    }
+
+    const frameCounts = clips.map((clip) => Math.max(1, Math.round((clip.endTimestamp - clip.firstTimestamp) * frameRate)));
+    const timeline = planExportTimeline(frameCounts, transitionDuration, frameRate);
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('The hardware export canvas could not be created.');
@@ -139,16 +155,16 @@ export async function renderHardwareVideo({
     const target = new media.BufferTarget();
     output = new media.Output({ format: new media.Mp4OutputFormat(), target });
     const source = new media.CanvasSource(canvas, { codec: 'avc', ...encoding });
-    output.addVideoTrack(source, { frameRate: EXPORT_FRAME_RATE });
+    output.addVideoTrack(source, { frameRate });
 
     const audio = await prepareHardwareAudio(media, clips);
     if (audio) output.addAudioTrack(audio.source);
     await output.start();
     await Promise.all([
       renderFrames({
-        media, clips, timeline, context, source, overlayImage, titleDuration, hardwareAcceleration, onProgress,
+        media, clips, timeline, frameRate, context, source, overlayImage, titleDuration, hardwareAcceleration, onProgress,
       }),
-      audio?.write(timeline),
+      audio?.write(timeline, frameRate),
     ]);
 
     onProgress(0.98, 'MP4を作成中');

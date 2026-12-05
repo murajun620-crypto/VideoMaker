@@ -1,5 +1,5 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
-import { EXPORT_FRAME_RATE as FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs';
+import { chooseExportFrameRate, EXPORT_SAMPLE_RATE as SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs?v=2';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
@@ -78,6 +78,7 @@ export async function exportVideo({
   titleDuration = 3,
   transitionDuration = 0.25,
   resolution = 1080,
+  encodingMode = 'auto',
   signal,
   onProgress = () => {},
 }) {
@@ -106,7 +107,7 @@ export async function exportVideo({
         if (data.type === 'done') resolve(new Blob([data.bytes], { type: 'video/mp4' }));
         if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
       });
-      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration });
+      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, encodingMode });
     });
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -121,7 +122,7 @@ function progress(progress, stage) {
 function probeClip(engine, path, name) {
   engine.ffprobe(
     '-v', 'error',
-    '-show_entries', 'stream=index,codec_type,width,height,start_time,duration,color_transfer:stream_disposition=attached_pic:format=start_time,duration',
+    '-show_entries', 'stream=index,codec_type,width,height,start_time,duration,color_transfer,avg_frame_rate,r_frame_rate,nb_frames:stream_disposition=attached_pic:format=start_time,duration',
     '-of', 'json', '-o', PROBE_PATH, path,
   );
   engine.reset();
@@ -142,24 +143,31 @@ function probeClip(engine, path, name) {
   if (!Number.isFinite(duration) || duration <= 0) {
     throw new Error(`「${name}」の動画の長さを取得できませんでした。`);
   }
+  const frameCount = Number(video.nb_frames);
+  const averageRate = parseFrameRate(video.avg_frame_rate) || (Number.isFinite(frameCount) ? frameCount / duration : 0);
+  const nominalRate = parseFrameRate(video.r_frame_rate);
 
   return {
     path,
     videoIndex: video.index,
     audioIndex: audio?.index,
     audioOffset: videoStart - fileStart,
-    // A shared frame count makes each picture and soundtrack end together.
-    frames: Math.max(1, Math.round(duration * FRAME_RATE)),
+    duration,
+    sourceRate: nominalRate <= 60.1 ? Math.max(averageRate, nominalRate) : (averageRate || nominalRate),
     hdr: ['smpte2084', 'arib-std-b67'].includes(video.color_transfer),
   };
 }
 
-function seconds(frames) {
-  return (frames / FRAME_RATE).toFixed(6);
+function parseFrameRate(value) {
+  const [frames, seconds = 1] = String(value ?? '').split('/').map(Number);
+  const rate = frames / seconds;
+  return Number.isFinite(rate) && rate > 0 ? rate : 0;
 }
 
-function makeCommand(clips, { width, height, overlay, titleDuration, transitionDuration }) {
-  const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration);
+function makeCommand(clips, { width, height, overlay, titleDuration, transitionDuration, frameRate }) {
+  const samplesPerFrame = SAMPLE_RATE / frameRate;
+  const seconds = (frames) => (frames / frameRate).toFixed(6);
+  const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const useFade = overlaps.some((frames) => frames > 0);
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
   const inputs = clips.flatMap(({ path }) => ['-i', path]);
@@ -172,12 +180,12 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
       ? ',zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius,zscale=transfer=bt709:matrix=bt709:range=limited'
       : ':out_color_matrix=bt709:out_range=tv';
     filters.push(
-      `[${index}:${clip.videoIndex}]setpts=PTS-STARTPTS,fps=${FRAME_RATE}:start_time=0:eof_action=pass,`
+      `[${index}:${clip.videoIndex}]setpts=PTS-STARTPTS,fps=${frameRate}:start_time=0:eof_action=pass,`
       + `${scale}${color},format=${workingFormat},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`
-      + `tpad=stop_mode=clone:stop_duration=0.2,trim=end_frame=${clip.frames},settb=1/${FRAME_RATE},setpts=N[v${index}]`,
+      + `tpad=stop_mode=clone:stop_duration=0.2,trim=end_frame=${clip.frames},settb=1/${frameRate},setpts=N[v${index}]`,
     );
 
-    const sampleCount = clip.frames * SAMPLE_RATE / FRAME_RATE;
+    const sampleCount = clip.frames * samplesPerFrame;
     const audio = clip.audioIndex === undefined
       ? `anullsrc=r=${SAMPLE_RATE}:cl=stereo`
       : `[${index}:${clip.audioIndex}]asetpts=PTS-(${clip.audioOffset.toFixed(6)})/TB,aresample=${SAMPLE_RATE}:async=1:first_pts=0,apad`;
@@ -192,21 +200,21 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
     const mergedAudio = `[aj${next}]`;
     if (overlap > 0) {
       filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(slots[next].startFrame)}${mergedVideo}`);
-      filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * SAMPLE_RATE / FRAME_RATE}:c1=qsin:c2=qsin${mergedAudio}`);
+      filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * samplesPerFrame}:c1=qsin:c2=qsin${mergedAudio}`);
     } else {
-      filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${FRAME_RATE}${mergedVideo}`);
+      filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${frameRate}${mergedVideo}`);
       filters.push(`${audio}[a${next}]concat=n=2:v=0:a=1,asetpts=N/SR/TB${mergedAudio}`);
     }
     video = mergedVideo;
     audio = mergedAudio;
   }
 
-  const { start, end, fade } = getTitleTiming(titleDuration, totalFrames / FRAME_RATE);
+  const { start, end, fade } = getTitleTiming(titleDuration, totalFrames / frameRate);
   if (overlay && end > start) {
     const duration = (end - start).toFixed(6);
     const ramp = fade.toFixed(6);
     const fadeOutStart = (end - start - fade).toFixed(6);
-    inputs.push('-framerate', String(FRAME_RATE), '-i', OVERLAY_PATH);
+    inputs.push('-framerate', String(frameRate), '-i', OVERLAY_PATH);
     // Keep the transparent graphic as a separate, finite stream on the video timeline.
     filters.push(
       `[${clips.length}:v:0]format=rgba,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},`
@@ -222,7 +230,7 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
     args: [
       '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
-      '-r', String(FRAME_RATE), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
       '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', OUTPUT_PATH,
     ],
@@ -252,21 +260,25 @@ async function renderWithFfmpeg(options) {
     blobs: files.map((file, index) => ({ name: `clip-${index}`, data: file })),
   }, '/clips');
 
-  const clips = files.map((file, index) => {
+  const sourceClips = files.map((file, index) => {
     progress(0.07 + 0.08 * index / files.length, `素材を確認中 (${index + 1}/${files.length})`);
     return probeClip(engine, `/clips/clip-${index}`, file.name);
   });
   if (overlay) engine.FS.writeFile(OVERLAY_PATH, new Uint8Array(await overlay.arrayBuffer()));
 
-  const command = makeCommand(clips, options);
+  const frameRate = chooseExportFrameRate(sourceClips.map((clip) => clip.sourceRate));
+  // Each clip's video and audio use an identical frame-derived duration.
+  const clips = sourceClips.map((clip) => ({ ...clip, frames: Math.max(1, Math.round(clip.duration * frameRate)) }));
+  const command = makeCommand(clips, { ...options, frameRate });
+  const encodingStage = `互換方式で書き出し中（${frameRate} fps）`;
   let lastProgress = 0.15;
-  progress(lastProgress, '互換方式で書き出し中');
+  progress(lastProgress, encodingStage);
   engine.setProgress(({ time }) => {
-    const fraction = Math.max(0, Math.min(1, time / 1_000_000 * FRAME_RATE / command.totalFrames));
+    const fraction = Math.max(0, Math.min(1, time / 1_000_000 * frameRate / command.totalFrames));
     const current = 0.15 + 0.82 * fraction;
     if (current > lastProgress + 0.005) {
       lastProgress = current;
-      progress(current, '互換方式で書き出し中');
+      progress(current, encodingStage);
     }
   });
 
@@ -282,10 +294,11 @@ async function renderWithFfmpeg(options) {
 
 async function renderInWorker(options) {
   let bytes;
-  if (typeof VideoEncoder === 'function' && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
+  if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
+    && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=3');
       const data = await renderHardwareVideo({
         ...options,
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
