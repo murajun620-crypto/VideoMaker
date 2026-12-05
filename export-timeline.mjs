@@ -1,11 +1,18 @@
 export const EXPORT_FRAME_RATE = 30;
 export const EXPORT_SAMPLE_RATE = 48_000;
 export const EXPORT_AUDIO_BITRATE = 384_000;
+export const DEFAULT_QUALITY_PROFILE = 'high';
 const STANDARD_FRAME_RATES = [24, 25, 30, 48, 50, 60];
 
 export function validateExportFrameRate(frameRate) {
   if (frameRate !== 'auto' && frameRate !== 30 && frameRate !== 60) {
     throw new Error('フレームレートは自動、30 fps、60 fps から選択してください。');
+  }
+}
+
+export function validateQualityProfile(qualityProfile) {
+  if (qualityProfile !== 'high' && qualityProfile !== 'youtube') {
+    throw new Error('画質は高画質か YouTube 推奨から選択してください。');
   }
 }
 
@@ -17,11 +24,13 @@ export function chooseExportFrameRate(rates) {
   return closestRate > EXPORT_FRAME_RATE ? 60 : EXPORT_FRAME_RATE;
 }
 
-export function getVideoBitrate(height, frameRate) {
+export function getVideoBitrate(height, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE) {
+  validateQualityProfile(qualityProfile);
+  const multiplier = qualityProfile === 'high' ? 2 : 1;
   const highFrameRate = frameRate === 60;
-  if (height <= 480) return highFrameRate ? 4_000_000 : 2_500_000;
-  if (height <= 720) return highFrameRate ? 7_500_000 : 5_000_000;
-  return highFrameRate ? 12_000_000 : 8_000_000;
+  if (height <= 480) return multiplier * (highFrameRate ? 4_000_000 : 2_500_000);
+  if (height <= 720) return multiplier * (highFrameRate ? 7_500_000 : 5_000_000);
+  return multiplier * (highFrameRate ? 12_000_000 : 8_000_000);
 }
 
 export function planExportTimeline(frameCounts, transitionDuration, frameRate = EXPORT_FRAME_RATE) {

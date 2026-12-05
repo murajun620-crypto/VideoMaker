@@ -1,9 +1,9 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import {
-  chooseExportFrameRate, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE, getVideoBitrate,
-  planExportTimeline, validateExportFrameRate,
-} from './export-timeline.mjs?v=3';
+  chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
+  getVideoBitrate, planExportTimeline, validateExportFrameRate, validateQualityProfile,
+} from './export-timeline.mjs?v=4';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
@@ -111,6 +111,7 @@ export async function exportVideo({
   transitionDuration = 0.25,
   resolution = 1080,
   frameRate = 'auto',
+  qualityProfile = DEFAULT_QUALITY_PROFILE,
   encodingMode = 'auto',
   signal,
   onProgress = () => {},
@@ -122,6 +123,7 @@ export async function exportVideo({
   const width = new Map([[480, 854], [720, 1280], [1080, 1920]]).get(height);
   if (!width) throw new Error('書き出し解像度を選択してください。');
   validateExportFrameRate(frameRate);
+  validateQualityProfile(qualityProfile);
   const files = clips.map((clip) => clip.file ?? clip);
   const overlay = titleDuration > 0
     ? await makeOverlay(width, height, { title, date, round, team, opponent }, signal, onProgress)
@@ -146,7 +148,7 @@ export async function exportVideo({
         }
         if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
       });
-      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, encodingMode });
+      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode });
     });
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -203,7 +205,9 @@ function parseFrameRate(value) {
   return Number.isFinite(rate) && rate > 0 ? rate : 0;
 }
 
-function makeCommand(clips, { width, height, overlay, titleDuration, transitionDuration, frameRate }) {
+function makeCommand(clips, {
+  width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE,
+}) {
   const samplesPerFrame = SAMPLE_RATE / frameRate;
   const seconds = (frames) => (frames / frameRate).toFixed(6);
   const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
@@ -211,9 +215,10 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
   const inputs = clips.flatMap(({ path }) => ['-i', path]);
   const filters = [];
+  const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
 
   clips.forEach((clip, index) => {
-    const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'`;
+    const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'${scaleFlags}`;
     // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
     const color = clip.hdr
       ? ',zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius,zscale=transfer=bt709:matrix=bt709:range=limited'
@@ -269,7 +274,8 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
     args: [
       '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
-      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', String(getVideoBitrate(height, frameRate)),
+      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast',
+      '-b:v', String(getVideoBitrate(height, frameRate, qualityProfile)),
       '-profile:v', 'high', '-bf', '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
       '-c:a', 'aac', '-b:a', String(EXPORT_AUDIO_BITRATE), '-movflags', '+faststart', OUTPUT_PATH,
@@ -365,16 +371,19 @@ async function renderWithFfmpeg(options) {
 
 async function renderInWorker(options) {
   let frameRate = options.frameRate ?? 'auto';
+  const { qualityProfile = DEFAULT_QUALITY_PROFILE } = options;
   validateExportFrameRate(frameRate);
+  validateQualityProfile(qualityProfile);
   let blob;
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=6');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=7');
       blob = await renderHardwareVideo({
         ...options,
         frameRate,
+        qualityProfile,
         onFrameRate: (selectedFrameRate) => { frameRate = selectedFrameRate; },
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
       });
@@ -385,7 +394,7 @@ async function renderInWorker(options) {
     }
   }
 
-  blob ??= await renderWithFfmpeg({ ...options, frameRate });
+  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile });
   progress(1, '書き出し完了');
   self.postMessage({ type: 'done', blob });
 }

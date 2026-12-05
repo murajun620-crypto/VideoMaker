@@ -1,7 +1,8 @@
 import { prepareHardwareAudio } from './hardware-audio.mjs?v=3';
 import {
-  chooseExportFrameRate, EXPORT_SAMPLE_RATE, getVideoBitrate, planExportTimeline, validateExportFrameRate,
-} from './export-timeline.mjs?v=3';
+  chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_SAMPLE_RATE, getVideoBitrate, planExportTimeline,
+  validateExportFrameRate, validateQualityProfile,
+} from './export-timeline.mjs?v=4';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
@@ -108,11 +109,13 @@ export async function renderHardwareVideo({
   titleDuration,
   transitionDuration,
   frameRate: requestedFrameRate = 'auto',
+  qualityProfile = DEFAULT_QUALITY_PROFILE,
   onProgress = () => {},
   onFrameRate = () => {},
   hardwareAcceleration = 'prefer-hardware',
 }) {
   validateExportFrameRate(requestedFrameRate);
+  validateQualityProfile(qualityProfile);
   if (typeof VideoDecoder !== 'function' || typeof VideoEncoder !== 'function' || typeof OffscreenCanvas !== 'function') {
     throw new Error('WebCodecs or OffscreenCanvas is unavailable.');
   }
@@ -156,7 +159,7 @@ export async function renderHardwareVideo({
       : requestedFrameRate;
     onFrameRate(frameRate);
     const encoding = {
-      bitrate: getVideoBitrate(height, frameRate), bitrateMode: 'variable', hardwareAcceleration,
+      bitrate: getVideoBitrate(height, frameRate, qualityProfile), bitrateMode: 'variable', hardwareAcceleration,
       latencyMode: 'quality', keyFrameInterval: 0.5,
     };
     const fullCodecString = preferredAvcCodecString(height, frameRate);

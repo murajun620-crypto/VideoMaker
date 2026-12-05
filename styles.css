@@ -96,6 +96,7 @@ button:disabled { cursor: default; }
 .settings-fields, .setting-options { display: grid; gap: 16px; padding: 17px 19px; }
 .settings-fields { flex: 1; align-content: start; }
 .setting-options { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border-top: 1px solid #edf0f5; }
+.setting-options .notice { grid-column: 1 / -1; margin: 0; }
 .field { display: grid; align-content: start; gap: 6px; min-width: 0; color: #35364d; font-size: .87rem; font-weight: 700; }
 .field input, .field select, .field textarea { width: 100%; min-width: 0; min-height: 43px; border: 1px solid #dedfec; border-radius: 9px; background: #fafaff; color: var(--text); padding: 9px 10px; font-weight: 500; }
 .field input::placeholder { color: #73758b; opacity: 1; }

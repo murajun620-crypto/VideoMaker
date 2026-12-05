@@ -1,11 +1,11 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=9';
-import { getVideoBitrate } from './export-timeline.mjs?v=3';
-import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=5';
+import { exportVideo } from './media-export.mjs?v=10';
+import { getVideoBitrate } from './export-timeline.mjs?v=4';
+import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=3';
+import { setupBatchPanel } from './batch-ui.mjs?v=4';
 import {
   addVideoToPlaylist, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -36,8 +36,9 @@ const youtubePlaylist = byId('youtube-playlist');
 const titleInputs = ['event-title', 'round', 'opponent'].map(byId);
 const resolution = byId('resolution');
 const frameRate = byId('frame-rate');
+const qualityProfile = byId('quality-profile');
 const encodingMode = byId('encoding-mode');
-const renderOptions = [titleDuration, byId('transition'), resolution, frameRate, encodingMode];
+const renderOptions = [titleDuration, byId('transition'), resolution, frameRate, qualityProfile, encodingMode];
 const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' });
 const timeSources = { recorded: '撮影日時', container: '動画の作成日時', modified: 'ファイルの更新日時' };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
@@ -97,13 +98,14 @@ function getOutputSettings() {
     transitionDuration: Number(byId('transition').value),
     resolution: Number(resolution.value),
     frameRate: frameRate.value === 'auto' ? 'auto' : Number(frameRate.value),
+    qualityProfile: qualityProfile.value,
     encodingMode: encodingMode.value,
   };
 }
 
 function updateVideoBitrate() {
-  const { resolution: height, frameRate: fps } = getOutputSettings();
-  const target = (rate) => `${getVideoBitrate(height, rate) / 1_000_000} Mbps`;
+  const { resolution: height, frameRate: fps, qualityProfile: profile } = getOutputSettings();
+  const target = (rate) => `${getVideoBitrate(height, rate, profile) / 1_000_000} Mbps`;
   const rates = fps === 'auto' ? `30 fpsで${target(30)}、60 fpsで${target(60)}` : target(fps);
   byId('video-bitrate').textContent = `映像ビットレートの目安 ${rates}`;
 }
@@ -626,7 +628,7 @@ for (const input of [...titleInputs, ...renderOptions]) {
     updateTitlePreview();
   });
 }
-for (const input of [resolution, frameRate]) input.addEventListener('input', updateVideoBitrate);
+for (const input of [resolution, frameRate, qualityProfile]) input.addEventListener('input', updateVideoBitrate);
 updateVideoBitrate();
 matchDate.addEventListener('input', () => {
   matchDateEdited = true;
@@ -689,6 +691,7 @@ function restoreProject(project) {
   byId('transition').value = String(output.transitionDuration);
   resolution.value = String(output.resolution);
   frameRate.value = String(output.frameRate);
+  qualityProfile.value = output.qualityProfile;
   encodingMode.value = output.encodingMode;
   updateVideoBitrate();
   groupGapMinutes = project.grouping?.gapMinutes ?? DEFAULT_GROUP_GAP_MINUTES;

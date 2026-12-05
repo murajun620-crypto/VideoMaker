@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chooseExportFrameRate, getVideoBitrate, planExportTimeline, validateExportFrameRate,
+  chooseExportFrameRate, getVideoBitrate, planExportTimeline, validateExportFrameRate, validateQualityProfile,
 } from '../export-timeline.mjs';
 import { prepareHardwareAudio } from '../hardware-audio.mjs';
 import { exportVideo } from '../media-export.mjs';
@@ -20,13 +20,24 @@ test('output frame rate accepts auto and numeric 30 or 60 only', async () => {
   await assert.rejects(exportVideo({ clips: [{}], frameRate: 48 }), /フレームレート/);
 });
 
-test('bitrate targets and transition duration follow the output profile', () => {
+test('high quality defaults to double the YouTube bitrate targets', () => {
   for (const [height, standardRate, highRate] of [
     [480, 2_500_000, 4_000_000], [720, 5_000_000, 7_500_000], [1080, 8_000_000, 12_000_000],
   ]) {
-    assert.equal(getVideoBitrate(height, 30), standardRate);
-    assert.equal(getVideoBitrate(height, 60), highRate);
+    assert.equal(getVideoBitrate(height, 30, 'youtube'), standardRate);
+    assert.equal(getVideoBitrate(height, 60, 'youtube'), highRate);
+    assert.equal(getVideoBitrate(height, 30, 'high'), standardRate * 2);
+    assert.equal(getVideoBitrate(height, 60), highRate * 2);
   }
+});
+
+test('output quality accepts high or YouTube only', async () => {
+  for (const profile of ['high', 'youtube']) assert.doesNotThrow(() => validateQualityProfile(profile));
+  for (const profile of ['auto', '', 1, null]) assert.throws(() => validateQualityProfile(profile));
+  await assert.rejects(exportVideo({ clips: [{}], qualityProfile: 'other' }), /画質/);
+});
+
+test('transition duration follows the output frame rate', () => {
   for (const frameRate of [30, 60]) {
     const timeline = planExportTimeline([frameRate, frameRate * 2], 0.2, frameRate);
     assert.equal(timeline.overlaps[0] / frameRate, 0.2);

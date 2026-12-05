@@ -1,5 +1,5 @@
 import { isGroupGapMinutes } from './grouping.mjs';
-import { validateExportFrameRate } from './export-timeline.mjs?v=3';
+import { validateExportFrameRate, validateQualityProfile } from './export-timeline.mjs?v=4';
 
 const FORMAT = 'matchcut-project';
 const VERSION = 1;
@@ -60,6 +60,8 @@ export function createProject({ title, output, grouping, clips } = {}) {
   }
   const frameRate = output.frameRate === undefined ? 'auto' : output.frameRate;
   validateExportFrameRate(frameRate);
+  const qualityProfile = output.qualityProfile === undefined ? 'high' : output.qualityProfile;
+  validateQualityProfile(qualityProfile);
   if (!Array.isArray(clips)) throw new Error('プロジェクトの素材一覧が無効です。');
   if (grouping !== undefined && (!isRecord(grouping) || !isGroupGapMinutes(grouping.gapMinutes))) {
     throw new Error('プロジェクトの試合を分ける間隔が無効です。');
@@ -81,6 +83,7 @@ export function createProject({ title, output, grouping, clips } = {}) {
       transitionDuration: output.transitionDuration,
       resolution: output.resolution,
       frameRate,
+      qualityProfile,
       encodingMode,
     },
     ...(grouping ? { grouping: { gapMinutes: grouping.gapMinutes } } : {}),

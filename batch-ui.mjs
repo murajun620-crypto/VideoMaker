@@ -76,6 +76,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     const rate = output.frameRate ?? 'auto';
     detail.textContent = [
       `素材${clips.length}件`, `${output.resolution}p`, rate === 'auto' ? 'フレームレート自動' : `${rate} fps`,
+      output.qualityProfile === 'youtube' ? 'YouTube推奨' : '高画質',
       output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
       youtube.channelTitle, youtube.playlistTitle, privacyLabels[youtube.privacy],
       youtube.madeForKids ? '子ども向け' : '子ども向けではない',
