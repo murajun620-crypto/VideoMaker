@@ -8,6 +8,7 @@ const types = new Map([
   ['export-timeline.mjs', 'text/javascript'], ['hardware-export.mjs', 'text/javascript'], ['hardware-audio.mjs', 'text/javascript'],
   ['project.mjs', 'text/javascript'], ['update.mjs', 'text/javascript'],
   ['mp4-output.mjs', 'text/javascript'],
+  ['batch-ui.mjs', 'text/javascript'], ['batch-queue.mjs', 'text/javascript'], ['grouping.mjs', 'text/javascript'],
 ]);
 const port = Number(process.argv[2] || 4173);
 

@@ -1,3 +1,5 @@
+import { isGroupGapMinutes } from './grouping.mjs';
+
 const FORMAT = 'matchcut-project';
 const VERSION = 1;
 const OUTPUT_CHOICES = {
@@ -44,7 +46,7 @@ function titleDate(value) {
   throw new Error('プロジェクトの試合日が無効です。');
 }
 
-export function createProject({ title, output, clips } = {}) {
+export function createProject({ title, output, grouping, clips } = {}) {
   if (!isRecord(title) || typeof title.dateEdited !== 'boolean') {
     throw new Error('プロジェクトのテロップ設定が無効です。');
   }
@@ -56,6 +58,9 @@ export function createProject({ title, output, clips } = {}) {
     throw new Error('プロジェクトの書き出し方式が無効です。');
   }
   if (!Array.isArray(clips)) throw new Error('プロジェクトの素材一覧が無効です。');
+  if (grouping !== undefined && (!isRecord(grouping) || !isGroupGapMinutes(grouping.gapMinutes))) {
+    throw new Error('プロジェクトの試合を分ける間隔が無効です。');
+  }
 
   return {
     format: FORMAT,
@@ -74,11 +79,19 @@ export function createProject({ title, output, clips } = {}) {
       resolution: output.resolution,
       encodingMode,
     },
+    ...(grouping ? { grouping: { gapMinutes: grouping.gapMinutes } } : {}),
     clips: Array.from(clips, (clip) => {
       if (!isRecord(clip) || typeof clip.selected !== 'boolean') {
         throw new Error('プロジェクトの素材の選択状態が無効です。');
       }
-      return { path: requirePath(clip.path), selected: clip.selected };
+      if (clip.groupBoundary !== undefined && typeof clip.groupBoundary !== 'boolean') {
+        throw new Error('プロジェクトの試合の区切りが無効です。');
+      }
+      return {
+        path: requirePath(clip.path),
+        selected: clip.selected,
+        ...(clip.groupBoundary === undefined ? {} : { groupBoundary: clip.groupBoundary }),
+      };
     }),
   };
 }

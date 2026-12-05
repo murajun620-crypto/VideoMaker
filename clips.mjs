@@ -107,59 +107,78 @@ async function captureFromUserData(file, userData) {
   return null;
 }
 
-async function creationFromMovieHeader(file, atom) {
+async function readMovieHeader(file, atom) {
   if (atom.end - atom.start < 8) return null;
-  const header = await readView(file, atom.start, Math.min(12, atom.end - atom.start));
+  const header = await readView(file, atom.start, Math.min(32, atom.end - atom.start));
   const version = header.getUint8(0);
-  let seconds;
-  if (version === 0) seconds = header.getUint32(4);
-  if (version === 1 && header.byteLength === 12) seconds = Number(header.getBigUint64(4));
-  if (!Number.isSafeInteger(seconds) || seconds === 0) return null;
+  if (version !== 0 && version !== 1) return null;
+  if (version === 1 && header.byteLength < 12) return null;
+  const seconds = version === 1 ? Number(header.getBigUint64(4)) : header.getUint32(4);
+  const timestamp = Number.isSafeInteger(seconds) && seconds !== 0 ? QUICKTIME_EPOCH + seconds * 1000 : null;
 
-  const timestamp = QUICKTIME_EPOCH + seconds * 1000;
-  return Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null;
+  let durationMs = null;
+  const timescaleOffset = version === 1 ? 20 : 12;
+  if (header.byteLength >= (version === 1 ? 32 : 20)) {
+    const timescale = header.getUint32(timescaleOffset);
+    const ticks = version === 1 ? header.getBigUint64(timescaleOffset + 4) : BigInt(header.getUint32(timescaleOffset + 4));
+    // An all-ones duration is reserved for movies whose duration is unknown.
+    const unknown = version === 1 ? 0xffffffffffffffffn : 0xffffffffn;
+    if (timescale && ticks > 0n && ticks !== unknown) {
+      const milliseconds = Number(ticks) / timescale * 1000;
+      if (Number.isSafeInteger(Math.ceil(milliseconds))) durationMs = milliseconds;
+    }
+  }
+  return {
+    timestamp: timestamp !== null && Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null,
+    durationMs,
+  };
 }
 
-async function readMovieCreation(file) {
+async function readMovieCapture(file) {
   let topLevelTime = null;
-  let movieCreation = null;
+  let movieHeader = null;
   for await (const atom of atoms(file, 0, file.size)) {
     if (atom.type === 'meta' && topLevelTime === null) {
       topLevelTime = await captureFromMetadata(file, atom);
     }
     if (atom.type !== 'moov') continue;
 
+    let directTime = null;
     let userDataTime = null;
     for await (const child of atoms(file, atom.start, atom.end)) {
-      if (child.type === 'meta') {
-        const timestamp = await captureFromMetadata(file, child);
-        if (timestamp !== null) return { timestamp, source: 'recorded' };
+      if (child.type === 'meta' && directTime === null) {
+        directTime = await captureFromMetadata(file, child);
       }
       if (child.type === 'udta' && userDataTime === null) {
         userDataTime = await captureFromUserData(file, child);
       }
-      if (child.type === 'mvhd' && movieCreation === null) {
-        movieCreation = await creationFromMovieHeader(file, child);
+      if (child.type === 'mvhd' && movieHeader === null) {
+        movieHeader = await readMovieHeader(file, child);
       }
+      if (directTime !== null && movieHeader) break;
     }
-    if (userDataTime !== null) return { timestamp: userDataTime, source: 'recorded' };
+    const recorded = directTime ?? userDataTime;
+    if (recorded !== null) return { timestamp: recorded, source: 'recorded', durationMs: movieHeader?.durationMs ?? null };
   }
-  if (topLevelTime !== null) return { timestamp: topLevelTime, source: 'recorded' };
-  if (movieCreation !== null) return { timestamp: movieCreation, source: 'container' };
-  return null;
+  const durationMs = movieHeader?.durationMs ?? null;
+  if (topLevelTime !== null) return { timestamp: topLevelTime, source: 'recorded', durationMs };
+  if (movieHeader?.timestamp != null) return { timestamp: movieHeader.timestamp, source: 'container', durationMs };
+  return { timestamp: null, durationMs };
 }
 
 export async function readCaptureTime(file) {
+  let durationMs = null;
   try {
-    const embeddedTime = await readMovieCreation(file);
-    if (embeddedTime) return embeddedTime;
+    const embedded = await readMovieCapture(file);
+    if (embedded.timestamp !== null) return embedded;
+    durationMs = embedded.durationMs;
   } catch {
     // An unreadable container can still be placed using the file's timestamp.
   }
   if (Number.isFinite(file.lastModified) && Number.isFinite(new Date(file.lastModified).getTime())) {
-    return { timestamp: file.lastModified, source: 'modified' };
+    return { timestamp: file.lastModified, source: 'modified', durationMs };
   }
-  return { timestamp: null, source: 'unknown' };
+  return { timestamp: null, source: 'unknown', durationMs };
 }
 
 export function compareClips(a, b) {

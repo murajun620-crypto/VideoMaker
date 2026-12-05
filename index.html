@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.1.2">
+  <meta name="matchcut-version" content="1.2.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=11"></script>
+  <script type="module" src="./app.mjs?v=12"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -129,11 +129,36 @@
         <p id="import-message" class="notice" role="status" hidden></p>
         <div id="clip-list-panel" class="clip-list-panel" hidden>
           <div class="clip-list-toolbar">
-            <label class="check-label"><input id="select-all" type="checkbox">すべて選択</label>
+            <div class="clip-selection-actions">
+              <label class="check-label"><input id="select-all" type="checkbox">すべて選択</label>
+              <button id="clear-selection" class="button button-secondary" type="button">選択を解除</button>
+            </div>
             <span id="selected-count" class="selection-count" aria-live="polite"></span>
+          </div>
+          <div class="clip-group-settings">
+            <label for="group-gap-minutes">試合を分ける間隔（分）</label>
+            <input id="group-gap-minutes" type="number" min="1" step="1" value="20" inputmode="numeric">
+            <button id="reset-clip-groups" class="button button-secondary" type="button" hidden>自動の区切りに戻す</button>
           </div>
           <ol id="clip-list" class="clip-list"></ol>
         </div>
+      </div>
+    </section>
+
+    <section id="batch-panel" class="panel media-panel" aria-labelledby="batch-heading">
+      <header class="panel-heading batch-heading">
+        <h2 id="batch-heading"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>試合キュー</h2>
+        <button id="batch-add" class="button button-secondary" type="button" disabled>YouTube設定・キューに追加</button>
+      </header>
+      <div class="batch-content">
+        <p id="batch-empty" class="notice">試合の素材を選び、テロップと書き出し方式を決めてから追加してください。</p>
+        <ol id="batch-list" class="batch-list" aria-label="処理する試合" hidden></ol>
+        <div id="batch-actions" class="result-actions" hidden>
+          <button id="batch-start" class="button button-primary" type="button">一括書き出し・投稿を開始</button>
+          <button id="batch-pause" class="button button-secondary" type="button" hidden>一時停止</button>
+          <span id="batch-count" class="selection-count" role="status"></span>
+        </div>
+        <p id="batch-tab-note" class="notice" hidden>ページを再読み込みするとキューは消えます。投稿が終わるまでこのタブを開いてください。</p>
       </div>
     </section>
 
@@ -177,9 +202,10 @@
   <dialog id="youtube-dialog" class="dialog" aria-labelledby="youtube-dialog-title">
     <div class="dialog-content">
       <header class="dialog-heading">
-        <h2 id="youtube-dialog-title"><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg>YouTubeへのアップロード</h2>
+        <h2 id="youtube-dialog-title"><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg><span id="youtube-dialog-heading">YouTubeへのアップロード</span></h2>
         <button id="close-youtube" class="icon-button" type="button" aria-label="閉じる"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
+      <p id="queue-youtube-message" class="notice" role="status" hidden></p>
       <div id="studio-option" class="studio-option" hidden>
         <p>YouTube Studioで投稿する場合は、下のタイトルと概要を貼り付け、「非公開」と「子ども向けではない」を選択してください。</p>
         <a id="studio-download" class="button button-secondary" download>MP4を保存</a>

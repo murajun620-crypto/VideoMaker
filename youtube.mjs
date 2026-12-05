@@ -272,6 +272,7 @@ function waitForRetry(milliseconds, signal) {
 
 export async function uploadToYouTube({
   blob, accessToken, title, description = '', privacy = 'private', madeForKids, signal, onProgress = () => {},
+  sessionUrl, onSession,
 }) {
   validateYouTubeUpload({ title, description, privacy, madeForKids });
   if (!(blob instanceof Blob) || !blob.size) throw new Error('アップロードする MP4 がありません。');
@@ -284,23 +285,27 @@ export async function uploadToYouTube({
   const size = blob.size;
   const metadata = { snippet: { title, description }, status: { privacyStatus: privacy, selfDeclaredMadeForKids: madeForKids } };
   onProgress(0);
-  const initial = await request('POST', uploadUrl, {
-    headers: { ...authorization, 'Content-Type': 'application/json', 'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(size) },
-    body: JSON.stringify(metadata),
-    signal,
-  });
-  if (initial.status !== 200 && initial.status !== 201) throw uploadError(initial);
+  let location = sessionUrl;
+  if (!location) {
+    const initial = await request('POST', uploadUrl, {
+      headers: { ...authorization, 'Content-Type': 'application/json', 'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(size) },
+      body: JSON.stringify(metadata),
+      signal,
+    });
+    if (initial.status !== 200 && initial.status !== 201) throw uploadError(initial);
+    location = initial.getResponseHeader('Location');
+  }
 
-  const location = initial.getResponseHeader('Location');
   if (!location) throw new Error('YouTube からアップロード先を取得できませんでした。');
   const session = new URL(location, uploadUrl);
   if (!UPLOAD_ORIGINS.includes(session.origin) || session.pathname !== uploadUrl.pathname || session.username || session.password) {
     throw new Error('YouTube から予期しないアップロード先が返されました。');
   }
+  if (!sessionUrl) onSession?.(session.href);
 
   let offset = 0;
   let retries = 0;
-  let checkingStatus = false;
+  let checkingStatus = Boolean(sessionUrl);
   for (;;) {
     const end = Math.min(offset + CHUNK_BYTES, size);
     const probe = checkingStatus || offset === size;
@@ -318,7 +323,10 @@ export async function uploadToYouTube({
 
     if (response.status === 200 || response.status === 201) {
       const video = readResponse(response);
-      if (!video?.id) throw new Error('YouTube から動画 ID を取得できませんでした。YouTube Studio を確認してください。');
+      if (!video?.id) throw Object.assign(
+        new Error('YouTube から動画 ID を取得できませんでした。YouTube Studio で投稿状況を確認してください。'),
+        { code: 'YOUTUBE_UPLOAD_UNCERTAIN' },
+      );
       onProgress(1);
       return { id: video.id, url: `https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}`, privacy: video.status?.privacyStatus ?? privacy };
     }
@@ -338,6 +346,11 @@ export async function uploadToYouTube({
         continue;
       }
       if (probe && offset < size) continue;
+    } else if ((sessionUrl || onSession) && (response.status === 404 || response.status === 410)) {
+      throw Object.assign(
+        new Error('前回のアップロードを確認できません。重複投稿を避けるため、YouTube Studio で投稿済みか確認してください。'),
+        { code: 'YOUTUBE_UPLOAD_UNCERTAIN', status: response.status },
+      );
     } else if (![0, 429, 500, 502, 503, 504].includes(response.status)) {
       throw uploadError(response);
     }
