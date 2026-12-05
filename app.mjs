@@ -5,7 +5,7 @@ import { createProject, getFilePath, matchProjectClips, parseProject } from './p
 import { setupUpdateCheck } from './update.mjs';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
-} from './youtube.mjs?v=2';
+} from './youtube.mjs?v=3';
 
 const byId = (id) => document.getElementById(id);
 const clipList = byId('clip-list');

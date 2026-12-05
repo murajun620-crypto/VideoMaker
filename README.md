@@ -44,9 +44,12 @@ node scripts/serve.mjs
 
 ## YouTubeに直接アップロードする設定
 
-1. Google Cloudで **YouTube Data API v3** を有効にし、Google Auth PlatformでOAuth同意画面と **ウェブ アプリケーション** のクライアントIDを設定します。テスト公開中はアップロードするGoogleアカウントをテストユーザーに追加します。
+1. Google Cloudで **YouTube Data API v3** を有効にし、Google Auth PlatformでOAuth同意画面と **ウェブ アプリケーション** のクライアントIDを設定します。
 2. クライアントの **承認済みの JavaScript 生成元** に `https://OWNER.github.io` を登録します。`/VideoMaker/` のようなパスは含めません。ローカルの動作確認には `http://localhost` と `http://localhost:4173` を開発用クライアントに登録します。
-3. アプリの「YouTube連携」にクライアントIDを貼り付けます。書き出し後、自動入力されたタイトルと概要、公開設定と対象視聴者を確認し、Googleで認証してアップロードします。
+3. OAuthの公開ステータスがテスト中の場合は、クライアントIDを作成したプロジェクトの [Google Auth Platformの「対象」](https://console.cloud.google.com/auth/audience) を開きます。**テストユーザー** の **ユーザーを追加** を選び、投稿に使うGoogleアカウントのメールアドレスを入力して保存します。
+4. アプリの「YouTube連携」にクライアントIDを貼り付けます。書き出し後、自動入力されたタイトルと概要、公開設定と対象視聴者を確認し、Googleで認証してアップロードします。
+
+Googleの認証画面に、テストユーザーだけが利用できるというメッセージと `403 access_denied` が表示された場合は、画面を閉じて手順3で登録したアカウントを選び直してください。
 
 直接アップロードには公開するサイトのオリジンを使ったOAuth設定が必要です。一般ユーザーに連携を提供する場合は、Googleの本番公開要件をご確認ください。
 

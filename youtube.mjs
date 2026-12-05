@@ -88,6 +88,10 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
             finish(new Error('Google アカウントの管理ポリシーでこの連携が制限されています。管理者に確認するか、YouTube Studio から投稿してください。'));
             return;
           }
+          if (response?.error === 'access_denied') {
+            finish(new Error('Google の認証は許可されませんでした。認証画面でテストユーザーだけが利用できると表示された場合は、「アプリから直接アップロードする設定」の手順でアカウントを登録してください。'));
+            return;
+          }
           if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, UPLOAD_SCOPE)) {
             finish(new Error('アップロードに必要な YouTube へのアクセスが許可されませんでした。'));
             return;
