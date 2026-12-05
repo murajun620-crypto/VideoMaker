@@ -1,7 +1,9 @@
-import { EXPORT_FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE } from './export-timeline.mjs?v=2';
+import {
+  EXPORT_AUDIO_BITRATE, EXPORT_FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
+} from './export-timeline.mjs?v=3';
 
 const CHANNELS = 2;
-const BIT_RATE = 160_000;
+const AAC_BITRATES = [EXPORT_AUDIO_BITRATE, 320_000, 256_000, 224_000, 192_000, 160_000, 128_000, 96_000];
 const BATCH_SAMPLES = 4_096;
 const HALF_PI = Math.PI / 2;
 
@@ -97,13 +99,6 @@ export async function prepareHardwareAudio(media, clips) {
   const audibleClips = clips.filter(({ audioTrack }) => audioTrack);
   if (!audibleClips.length) return null;
 
-  const supported = await media.canEncodeAudio('aac', {
-    numberOfChannels: CHANNELS,
-    sampleRate: SAMPLE_RATE,
-    bitrate: BIT_RATE,
-  });
-  if (!supported) throw new Error('ブラウザの高速変換では AAC 音声を書き出せません。');
-
   for (const { audioTrack } of audibleClips) {
     const [sampleRate, channels, decodable] = await Promise.all([
       audioTrack.getSampleRate(),
@@ -115,7 +110,16 @@ export async function prepareHardwareAudio(media, clips) {
     }
   }
 
-  const source = new media.AudioSampleSource({ codec: 'aac', bitrate: BIT_RATE });
+  let bitrate;
+  for (const candidate of AAC_BITRATES) {
+    if (await media.canEncodeAudio('aac', { numberOfChannels: CHANNELS, sampleRate: SAMPLE_RATE, bitrate: candidate })) {
+      bitrate = candidate;
+      break;
+    }
+  }
+  if (!bitrate) throw new Error('ブラウザの高速変換では AAC 音声を書き出せません。');
+
+  const source = new media.AudioSampleSource({ codec: 'aac', bitrate });
   return {
     source,
     async write(timeline, frameRate = EXPORT_FRAME_RATE) {

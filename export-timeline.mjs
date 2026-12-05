@@ -1,13 +1,27 @@
 export const EXPORT_FRAME_RATE = 30;
 export const EXPORT_SAMPLE_RATE = 48_000;
+export const EXPORT_AUDIO_BITRATE = 384_000;
 const STANDARD_FRAME_RATES = [24, 25, 30, 48, 50, 60];
+
+export function validateExportFrameRate(frameRate) {
+  if (frameRate !== 'auto' && frameRate !== 30 && frameRate !== 60) {
+    throw new Error('フレームレートは自動、30 fps、60 fps から選択してください。');
+  }
+}
 
 export function chooseExportFrameRate(rates) {
   const highest = rates.reduce((maximum, rate) => Number.isFinite(rate) ? Math.max(maximum, rate) : maximum, 0);
-  if (highest <= 0) return EXPORT_FRAME_RATE;
-  return STANDARD_FRAME_RATES.reduce((closest, rate) =>
+  const closestRate = STANDARD_FRAME_RATES.reduce((closest, rate) =>
     Math.abs(rate - highest) <= Math.abs(closest - highest) ? rate : closest,
   );
+  return closestRate > EXPORT_FRAME_RATE ? 60 : EXPORT_FRAME_RATE;
+}
+
+export function getVideoBitrate(height, frameRate) {
+  const highFrameRate = frameRate === 60;
+  if (height <= 480) return highFrameRate ? 4_000_000 : 2_500_000;
+  if (height <= 720) return highFrameRate ? 7_500_000 : 5_000_000;
+  return highFrameRate ? 12_000_000 : 8_000_000;
 }
 
 export function planExportTimeline(frameCounts, transitionDuration, frameRate = EXPORT_FRAME_RATE) {

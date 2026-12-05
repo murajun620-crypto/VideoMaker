@@ -1,6 +1,9 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
-import { chooseExportFrameRate, EXPORT_SAMPLE_RATE as SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs?v=2';
+import {
+  chooseExportFrameRate, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE, getVideoBitrate,
+  planExportTimeline, validateExportFrameRate,
+} from './export-timeline.mjs?v=3';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
@@ -107,6 +110,7 @@ export async function exportVideo({
   titleDuration = 3,
   transitionDuration = 0.25,
   resolution = 1080,
+  frameRate = 'auto',
   encodingMode = 'auto',
   signal,
   onProgress = () => {},
@@ -117,6 +121,7 @@ export async function exportVideo({
   const height = Number.parseInt(resolution, 10);
   const width = new Map([[480, 854], [720, 1280], [1080, 1920]]).get(height);
   if (!width) throw new Error('書き出し解像度を選択してください。');
+  validateExportFrameRate(frameRate);
   const files = clips.map((clip) => clip.file ?? clip);
   const overlay = titleDuration > 0
     ? await makeOverlay(width, height, { title, date, round, team, opponent }, signal, onProgress)
@@ -141,7 +146,7 @@ export async function exportVideo({
         }
         if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
       });
-      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, encodingMode });
+      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, encodingMode });
     });
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -264,9 +269,10 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
     args: [
       '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
-      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast', '-b:v', String(getVideoBitrate(height, frameRate)),
+      '-profile:v', 'high', '-bf', '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
-      '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', OUTPUT_PATH,
+      '-c:a', 'aac', '-b:a', String(EXPORT_AUDIO_BITRATE), '-movflags', '+faststart', OUTPUT_PATH,
     ],
   };
 }
@@ -315,7 +321,7 @@ async function renderWithFfmpeg(options) {
     if (logs.length >= 20) logs.shift();
     logs.push(message);
   });
-  const { files, overlay } = options;
+  const { files, overlay, frameRate: requestedFrameRate } = options;
   engine.FS.mkdir('/clips');
   // Read from the original blobs as FFmpeg requests data, without copying the inputs into MEMFS.
   engine.FS.mount(engine.FS.filesystems.WORKERFS, {
@@ -328,7 +334,9 @@ async function renderWithFfmpeg(options) {
   });
   if (overlay) engine.FS.writeFile(OVERLAY_PATH, new Uint8Array(await overlay.arrayBuffer()));
 
-  const frameRate = chooseExportFrameRate(sourceClips.map((clip) => clip.sourceRate));
+  const frameRate = requestedFrameRate === 'auto'
+    ? chooseExportFrameRate(sourceClips.map((clip) => clip.sourceRate))
+    : requestedFrameRate;
   // Each clip's video and audio use an identical frame-derived duration.
   const clips = sourceClips.map((clip) => ({ ...clip, frames: Math.max(1, Math.round(clip.duration * frameRate)) }));
   const command = makeCommand(clips, { ...options, frameRate });
@@ -356,14 +364,18 @@ async function renderWithFfmpeg(options) {
 }
 
 async function renderInWorker(options) {
+  let frameRate = options.frameRate ?? 'auto';
+  validateExportFrameRate(frameRate);
   let blob;
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=5');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=6');
       blob = await renderHardwareVideo({
         ...options,
+        frameRate,
+        onFrameRate: (selectedFrameRate) => { frameRate = selectedFrameRate; },
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
       });
       if (!blob.size) throw new Error('書き出したMP4が空です。');
@@ -373,7 +385,7 @@ async function renderInWorker(options) {
     }
   }
 
-  blob ??= await renderWithFfmpeg(options);
+  blob ??= await renderWithFfmpeg({ ...options, frameRate });
   progress(1, '書き出し完了');
   self.postMessage({ type: 'done', blob });
 }

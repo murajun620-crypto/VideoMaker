@@ -1,5 +1,7 @@
-import { prepareHardwareAudio } from './hardware-audio.mjs?v=2';
-import { chooseExportFrameRate, EXPORT_SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs?v=2';
+import { prepareHardwareAudio } from './hardware-audio.mjs?v=3';
+import {
+  chooseExportFrameRate, EXPORT_SAMPLE_RATE, getVideoBitrate, planExportTimeline, validateExportFrameRate,
+} from './export-timeline.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
@@ -13,11 +15,11 @@ function* sourceTimestamps(clip, frames, frameRate) {
   }
 }
 
-function outputBitrate(height, frameRate) {
-  const highFrameRate = frameRate > 30;
-  if (height <= 480) return highFrameRate ? 4_000_000 : 2_500_000;
-  if (height <= 720) return highFrameRate ? 7_500_000 : 5_000_000;
-  return highFrameRate ? 12_000_000 : 8_000_000;
+function preferredAvcCodecString(height, frameRate) {
+  // The AVC level limits both frame dimensions and macroblocks processed per second.
+  if (height <= 480) return 'avc1.64001f';
+  if (height <= 720) return frameRate === 60 ? 'avc1.640020' : 'avc1.64001f';
+  return frameRate === 60 ? 'avc1.64002a' : 'avc1.640028';
 }
 
 async function drawFrame(stream, context) {
@@ -44,6 +46,7 @@ async function renderFrames({
   const scratch = timeline.overlaps.some((overlap) => overlap > 0) ? new OffscreenCanvas(width, height) : null;
   const scratchContext = scratch?.getContext('2d', { alpha: false, willReadFrequently: false });
   if (scratch && !scratchContext) throw new Error('A canvas for the dissolve could not be created.');
+  if (scratchContext) scratchContext.imageSmoothingQuality = 'high';
 
   const active = [];
   const { totalFrames, slots } = timeline;
@@ -104,9 +107,12 @@ export async function renderHardwareVideo({
   overlay,
   titleDuration,
   transitionDuration,
+  frameRate: requestedFrameRate = 'auto',
   onProgress = () => {},
+  onFrameRate = () => {},
   hardwareAcceleration = 'prefer-hardware',
 }) {
+  validateExportFrameRate(requestedFrameRate);
   if (typeof VideoDecoder !== 'function' || typeof VideoEncoder !== 'function' || typeof OffscreenCanvas !== 'function') {
     throw new Error('WebCodecs or OffscreenCanvas is unavailable.');
   }
@@ -127,7 +133,8 @@ export async function renderHardwareVideo({
 
       const [codec, hdr, color, config, first, endTimestamp, audioTrack, rate] = await Promise.all([
         track.getCodec(), track.hasHighDynamicRange(), track.getColorSpace(), track.getDecoderConfig(),
-        track.getFirstTimestamp(), track.computeDuration(), input.getPrimaryAudioTrack(), track.computeFrameRateMetrics(),
+        track.getFirstTimestamp(), track.computeDuration(), input.getPrimaryAudioTrack(),
+        requestedFrameRate === 'auto' ? track.computeFrameRateMetrics() : null,
       ]);
       if ((codec !== 'avc' && codec !== 'hevc') || hdr || color.transfer === 'pq' || color.transfer === 'hlg') {
         throw new Error('The hardware path requires SDR H.264 or HEVC video.');
@@ -140,13 +147,23 @@ export async function renderHardwareVideo({
       if (!Number.isFinite(firstTimestamp) || !Number.isFinite(endTimestamp) || endTimestamp <= firstTimestamp) {
         throw new Error('One of the clips has no usable presentation duration.');
       }
-      const frameRateEstimate = rate.bestGuessFrameRate || rate.averageFrameRate;
+      const frameRateEstimate = rate?.bestGuessFrameRate || rate?.averageFrameRate;
       clips.push({ track, codec, audioTrack, firstTimestamp, endTimestamp, frameRateEstimate });
     }
 
-    const frameRate = chooseExportFrameRate(clips.map((clip) => clip.frameRateEstimate));
-    const encoding = { bitrate: outputBitrate(height, frameRate), hardwareAcceleration, latencyMode: 'quality' };
-    if (!await media.canEncodeVideo('avc', { width, height, frameRate, ...encoding })) {
+    const frameRate = requestedFrameRate === 'auto'
+      ? chooseExportFrameRate(clips.map((clip) => clip.frameRateEstimate))
+      : requestedFrameRate;
+    onFrameRate(frameRate);
+    const encoding = {
+      bitrate: getVideoBitrate(height, frameRate), bitrateMode: 'variable', hardwareAcceleration,
+      latencyMode: 'quality', keyFrameInterval: 0.5,
+    };
+    const fullCodecString = preferredAvcCodecString(height, frameRate);
+    const probe = { width, height, frameRate, ...encoding };
+    if (await media.canEncodeVideo('avc', { ...probe, fullCodecString })) {
+      encoding.fullCodecString = fullCodecString;
+    } else if (!await media.canEncodeVideo('avc', probe)) {
       throw new Error('H.264 encoding is unavailable for the requested hardware, dimensions and frame rate.');
     }
 
@@ -155,6 +172,7 @@ export async function renderHardwareVideo({
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d', { alpha: false, willReadFrequently: false });
     if (!context) throw new Error('The hardware export canvas could not be created.');
+    context.imageSmoothingQuality = 'high';
     if (overlay) overlayImage = await createImageBitmap(overlay);
 
     const file = new Mp4OutputFile();

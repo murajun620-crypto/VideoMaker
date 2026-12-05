@@ -47,8 +47,10 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     const { clips, output, youtube } = job.input;
     title.textContent = youtube.title;
     const detail = document.createElement('span');
+    const rate = output.frameRate ?? 'auto';
     detail.textContent = [
-      `素材${clips.length}件`, `${output.resolution}p`, output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
+      `素材${clips.length}件`, `${output.resolution}p`, rate === 'auto' ? 'フレームレート自動' : `${rate} fps`,
+      output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
       youtube.channelTitle, youtube.playlistTitle, privacyLabels[youtube.privacy],
       youtube.madeForKids ? '子ども向け' : '子ども向けではない',
     ].filter(Boolean).join(' · ');
