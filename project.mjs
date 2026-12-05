@@ -51,7 +51,7 @@ export function createProject({ title, output, clips } = {}) {
   if (!isRecord(output) || Object.entries(OUTPUT_CHOICES).some(([key, choices]) => !choices.includes(output[key]))) {
     throw new Error('プロジェクトの書き出し設定が無効です。');
   }
-  const encodingMode = output.encodingMode ?? 'compatible';
+  const encodingMode = output.encodingMode ?? 'auto';
   if (encodingMode !== 'auto' && encodingMode !== 'compatible') {
     throw new Error('プロジェクトの書き出し方式が無効です。');
   }

@@ -6,11 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.1.0">
+  <meta name="matchcut-version" content="1.1.1">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=5">
-  <script type="module" src="./app.mjs?v=9"></script>
+  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
+  <script type="module" src="./app.mjs?v=10"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -99,7 +100,7 @@
           <label class="field"><span>表示時間</span><select id="title-duration"><option value="2">2秒</option><option value="3" selected>3秒</option><option value="5">5秒</option><option value="8">8秒</option></select></label>
           <label class="field"><span>つなぎ方</span><select id="transition"><option value="0.25" selected>なめらか</option><option value="0.5">ゆっくり</option><option value="0">カット</option></select></label>
           <label class="field"><span>画質</span><select id="resolution"><option value="1080" selected>1080p</option><option value="720">720p</option></select></label>
-          <label class="field"><span>書き出し方式</span><select id="encoding-mode"><option value="compatible" selected>CPU互換</option><option value="auto">GPU優先</option></select></label>
+          <label class="field"><span>書き出し方式</span><select id="encoding-mode"><option value="auto" selected>GPU優先</option><option value="compatible">CPU互換</option></select></label>
         </div>
       </section>
     </div>

@@ -5,7 +5,9 @@ const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffm
 const OUTPUT_PATH = '/output.mp4';
 const OVERLAY_PATH = '/title.png';
 const PROBE_PATH = '/probe.json';
-const FONT_FAMILY = '"Noto Sans JP", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif';
+const TITLE_TYPEFACE = '"Noto Sans JP"';
+const TITLE_WEIGHT = 300;
+const FONT_FAMILY = `${TITLE_TYPEFACE}, "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif`;
 
 export function drawTitleOverlay(context, { title = '', date = '', round = '', team = '', opponent = '' } = {}) {
   const { stage, main, detail } = getTitleLines({ title, date, round, team, opponent });
@@ -20,9 +22,9 @@ export function drawTitleOverlay(context, { title = '', date = '', round = '', t
   const mainSize = width * 0.036;
   const detailSize = width * 0.019;
   const lines = [
-    { text: stage, font: `700 ${stageSize}px ${FONT_FAMILY}`, size: stageSize, color: '#ddd2ff' },
-    { text: main, font: `700 ${mainSize}px ${FONT_FAMILY}`, size: mainSize, color: '#ffffff' },
-    { text: detail, font: `600 ${detailSize}px ${FONT_FAMILY}`, size: detailSize, color: '#e0d8f5' },
+    { text: stage, font: `${TITLE_WEIGHT} ${stageSize}px ${FONT_FAMILY}`, size: stageSize, color: '#ddd2ff' },
+    { text: main, font: `${TITLE_WEIGHT} ${mainSize}px ${FONT_FAMILY}`, size: mainSize, color: '#ffffff' },
+    { text: detail, font: `${TITLE_WEIGHT} ${detailSize}px ${FONT_FAMILY}`, size: detailSize, color: '#e0d8f5' },
   ].filter(({ text }) => text);
 
   context.save();
@@ -52,7 +54,33 @@ export function drawTitleOverlay(context, { title = '', date = '', round = '', t
   return true;
 }
 
-async function makeOverlay(width, height, text) {
+async function makeOverlay(width, height, text, signal, onProgress) {
+  const { stage, main, detail } = getTitleLines(text);
+  const glyphs = [stage, main, detail].filter(Boolean).join(' ');
+  if (!glyphs) return null;
+
+  onProgress({ progress: 0, stage: 'テロップの細字フォントを読み込み中…' });
+  let cancel;
+  try {
+    // Pass the displayed text so FontFaceSet loads the relevant Unicode subsets.
+    const loading = document.fonts.load(`${TITLE_WEIGHT} 16px ${TITLE_TYPEFACE}`, `A ${glyphs}`);
+    const faces = signal ? await Promise.race([
+      loading,
+      new Promise((_, reject) => {
+        cancel = () => reject(abortError(signal));
+        if (signal.aborted) cancel();
+        else signal.addEventListener('abort', cancel, { once: true });
+      }),
+    ]) : await loading;
+    if (faces.length === 0) throw new Error('No matching web font is registered.');
+  } catch (error) {
+    if (signal?.aborted) throw abortError(signal);
+    throw new Error('Noto Sans JP Light を読み込めませんでした。通信状況を確認して再試行してください。', { cause: error });
+  } finally {
+    if (cancel) signal.removeEventListener('abort', cancel);
+  }
+  if (signal?.aborted) throw abortError(signal);
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -89,7 +117,9 @@ export async function exportVideo({
   const width = new Map([[480, 854], [720, 1280], [1080, 1920]]).get(height);
   if (!width) throw new Error('書き出し解像度を選択してください。');
   const files = clips.map((clip) => clip.file ?? clip);
-  const overlay = titleDuration > 0 ? await makeOverlay(width, height, { title, date, round, team, opponent }) : null;
+  const overlay = titleDuration > 0
+    ? await makeOverlay(width, height, { title, date, round, team, opponent }, signal, onProgress)
+    : null;
   if (signal?.aborted) throw abortError(signal);
 
   const worker = new Worker(new URL(import.meta.url), { type: 'module', name: 'videomaker-export' });
