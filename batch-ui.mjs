@@ -6,6 +6,7 @@ const statusLabels = {
   paused: '一時停止', failed: '要確認', completed: '投稿完了',
 };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
+const qualityLabels = { high: '高画質', 'gpu-balanced': 'GPU向け自動', youtube: 'YouTube推奨' };
 
 function downloadMp4(blob, title) {
   const stem = [...title].slice(0, 90).join('').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim();
@@ -76,7 +77,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     const rate = output.frameRate ?? 'auto';
     detail.textContent = [
       `素材${clips.length}件`, `${output.resolution}p`, rate === 'auto' ? 'フレームレート自動' : `${rate} fps`,
-      output.qualityProfile === 'youtube' ? 'YouTube推奨' : '高画質',
+      qualityLabels[output.qualityProfile] ?? qualityLabels.high,
       output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
       youtube.channelTitle, youtube.playlistTitle, privacyLabels[youtube.privacy],
       youtube.madeForKids ? '子ども向け' : '子ども向けではない',

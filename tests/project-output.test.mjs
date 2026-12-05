@@ -14,7 +14,7 @@ test('legacy projects default to automatic fps and high quality while retaining 
 
 test('supported fps and quality profiles survive project save and restore', () => {
   for (const frameRate of ['auto', 30, 60]) {
-    for (const qualityProfile of ['high', 'youtube']) {
+    for (const qualityProfile of ['high', 'gpu-balanced', 'youtube']) {
       const output = { ...legacyOutput, resolution: 1080, frameRate, qualityProfile };
       const project = createProject({ title, output, clips: [] });
       assert.deepEqual(parseProject(JSON.stringify(project)).output, output);

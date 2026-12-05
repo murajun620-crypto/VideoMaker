@@ -1,11 +1,11 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=19';
-import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=5';
-import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
+import { exportVideo, inspectExportRoute } from './media-export.mjs?v=20';
+import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=6';
+import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=7';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=5';
+import { setupBatchPanel } from './batch-ui.mjs?v=6';
 import {
   addVideoToPlaylist, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -62,6 +62,7 @@ let titleEndsWithClip = false;
 let titleFrame = 0;
 let matchDateEdited = false;
 let exportController = null;
+let inspectionController = null;
 let result = null;
 let uploadController = null;
 let playlistAccess = null;
@@ -104,10 +105,13 @@ function getOutputSettings() {
 }
 
 function updateVideoBitrate() {
-  const { resolution: height, frameRate: fps, qualityProfile: profile } = getOutputSettings();
+  const { resolution: height, frameRate: fps, qualityProfile: profile, encodingMode: mode } = getOutputSettings();
   const target = (rate) => {
     const mbps = getVideoBitrate(height, rate, profile) / 1_000_000;
     const fixed = usesFixedVideoBitrate(height, rate, profile);
+    if (fixed && profile === 'gpu-balanced' && mode !== 'compatible') {
+      return '固定16・12・10・8 Mbpsを順に試し、いずれも使えない場合は可変16 Mbps目標';
+    }
     return `${mbps} Mbps${fixed ? '（固定）' : ''}`;
   };
   const rates = fps === 'auto' ? `30 fpsで${target(30)}、60 fpsで${target(60)}` : target(fps);
@@ -232,7 +236,7 @@ function clipName(clip) {
 }
 
 function editorBusy() {
-  return Boolean(exportController || pendingImports || uploadController || batchPanel?.running);
+  return Boolean(exportController || inspectionController || pendingImports || uploadController || batchPanel?.running);
 }
 
 function firstConnectedClip() {
@@ -329,11 +333,12 @@ video.addEventListener('error', () => {
 function updateEditorControls() {
   const selection = selectedClips();
   const selected = selection.length;
-  const exporting = Boolean(exportController);
+  const exporting = Boolean(exportController || inspectionController);
   const busy = editorBusy();
   const missing = clips.filter((clip) => !clip.file).length;
   const missingSelected = selection.filter((clip) => !clip.file).length;
   exportButton.disabled = busy || !selected || Boolean(missingSelected);
+  byId('inspect-encoder').disabled = !inspectionController && exportButton.disabled;
   byId('youtube-settings').disabled = Boolean(batchPanel?.running);
   byId('upload-youtube').disabled = Boolean(batchPanel?.running);
   batchPanel?.refreshControls();
@@ -371,6 +376,7 @@ function updateEditorControls() {
 }
 
 function markEdited() {
+  setNotice('encoder-inspection', '');
   if (result && !result.edited) {
     result.edited = true;
     setNotice('export-message', `前回の書き出し · ${result.summary}`);
@@ -632,7 +638,7 @@ for (const input of [...titleInputs, ...renderOptions]) {
     updateTitlePreview();
   });
 }
-for (const input of [resolution, frameRate, qualityProfile]) input.addEventListener('input', updateVideoBitrate);
+for (const input of [resolution, frameRate, qualityProfile, encodingMode]) input.addEventListener('input', updateVideoBitrate);
 updateVideoBitrate();
 matchDate.addEventListener('input', () => {
   matchDateEdited = true;
@@ -678,6 +684,7 @@ saveProjectButton.addEventListener('click', () => {
 });
 
 function restoreProject(project) {
+  setNotice('encoder-inspection', '');
   showExportRoute();
   if (result) URL.revokeObjectURL(result.url);
   result = null;
@@ -794,6 +801,41 @@ function showExportRoute(note = '') {
   setNotice('export-route', note);
 }
 
+byId('inspect-encoder').addEventListener('click', async () => {
+  if (inspectionController) {
+    inspectionController.abort();
+    return;
+  }
+  if (editorBusy() || exportButton.disabled) return;
+  const controller = new AbortController();
+  inspectionController = controller;
+  const button = byId('inspect-encoder');
+  button.textContent = '確認を中止';
+  updateEditorControls();
+  setNotice('encoder-inspection', '選択中の素材と書き出し設定を確認しています…');
+  try {
+    const result = await inspectExportRoute({
+      clips: selectedClips(), ...getOutputSettings(), signal: controller.signal,
+      onProgress: ({ stage }) => setNotice('encoder-inspection', stage),
+    });
+    setNotice('encoder-inspection', result.summary);
+  } catch (error) {
+    setNotice('encoder-inspection', controller.signal.aborted ? '確認を中止しました。' : error.message, !controller.signal.aborted);
+  } finally {
+    inspectionController = null;
+    button.textContent = 'GPU利用を確認';
+    updateEditorControls();
+  }
+});
+
+function formatEncoderRoute(info) {
+  if (info.method === 'hardware') {
+    return ['映像圧縮はWebCodecs（GPU優先）', info.routeNote].filter(Boolean).join(' · ');
+  }
+  const method = info.threads > 1 ? `映像圧縮はCPU（${info.threads}スレッド）` : '映像圧縮はCPU';
+  return [method, info.routeNote].filter(Boolean).join(' · ');
+}
+
 exportButton.addEventListener('click', async () => {
   const selection = selectedClips();
   if (editorBusy() || !selection.length || selection.some((clip) => !clip.file)) return;
@@ -823,7 +865,7 @@ exportButton.addEventListener('click', async () => {
       signal: exportController.signal,
       onVideoInfo: (info) => {
         videoInfo = info;
-        showExportRoute(info.routeNote);
+        showExportRoute(formatEncoderRoute(info));
       },
       onRouteNote: showExportRoute,
       onProgress: ({ progress, stage }) => {
@@ -833,14 +875,12 @@ exportButton.addEventListener('click', async () => {
     });
     const youtubeMetadata = createYouTubeMetadata(title);
     const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
-    const { frameRate: fps, videoBitrate, method, threads } = videoInfo ?? {};
-    const cpuLabel = threads > 1 ? `CPU互換（${threads}スレッド）` : 'CPU互換';
+    const { frameRate: fps, videoBitrate } = videoInfo ?? {};
     const summary = [
       filename,
       formatSize(blob.size),
       Number.isFinite(fps) && fps > 0 ? `${output.resolution}p・${fps} fps` : '',
       Number.isFinite(videoBitrate) && videoBitrate > 0 ? `映像 ${(videoBitrate / 1_000_000).toFixed(1)} Mbps` : '',
-      method === 'hardware' ? 'GPU優先' : method === 'compatible' ? cpuLabel : '',
     ].filter(Boolean).join(' · ');
     result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata, summary };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {
@@ -875,8 +915,7 @@ batchPanel = setupBatchPanel({
     exportVideo({
       clips, ...title, ...output, signal, onProgress, onRouteNote,
       onVideoInfo: (info) => {
-        const method = info.method === 'hardware' ? 'GPU優先' : 'CPU互換';
-        onRouteNote(info.routeNote || `${method}で書き出し完了`);
+        onRouteNote(formatEncoderRoute(info));
       },
     }),
   uploadVideo: ({ youtube }, context) => uploadQueueVideo({ ...context, settings: youtube }),

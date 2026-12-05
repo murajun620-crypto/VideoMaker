@@ -11,8 +11,8 @@ export function validateExportFrameRate(frameRate) {
 }
 
 export function validateQualityProfile(qualityProfile) {
-  if (qualityProfile !== 'high' && qualityProfile !== 'youtube') {
-    throw new Error('画質は高画質か YouTube 推奨から選択してください。');
+  if (!['high', 'gpu-balanced', 'youtube'].includes(qualityProfile)) {
+    throw new Error('画質は高画質、GPU向け自動、YouTube推奨から選択してください。');
   }
 }
 
@@ -26,7 +26,7 @@ export function chooseExportFrameRate(rates) {
 
 export function getVideoBitrate(height, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE) {
   validateQualityProfile(qualityProfile);
-  const multiplier = qualityProfile === 'high' ? 2 : 1;
+  const multiplier = qualityProfile === 'youtube' ? 1 : 2;
   const highFrameRate = frameRate === 60;
   if (height <= 480) return multiplier * (highFrameRate ? 4_000_000 : 2_500_000);
   if (height <= 720) return multiplier * (highFrameRate ? 7_500_000 : 5_000_000);
@@ -34,7 +34,7 @@ export function getVideoBitrate(height, frameRate, qualityProfile = DEFAULT_QUAL
 }
 
 export function usesFixedVideoBitrate(height, frameRate, qualityProfile) {
-  return height === 1080 && frameRate === 30 && qualityProfile === 'high';
+  return height === 1080 && frameRate === 30 && (qualityProfile === 'high' || qualityProfile === 'gpu-balanced');
 }
 
 export function planExportTimeline(frameCounts, transitionDuration, frameRate = EXPORT_FRAME_RATE) {

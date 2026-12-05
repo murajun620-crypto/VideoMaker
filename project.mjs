@@ -1,5 +1,5 @@
 import { isGroupGapMinutes } from './grouping.mjs';
-import { validateExportFrameRate, validateQualityProfile } from './export-timeline.mjs?v=4';
+import { validateExportFrameRate, validateQualityProfile } from './export-timeline.mjs?v=6';
 
 const FORMAT = 'matchcut-project';
 const VERSION = 1;

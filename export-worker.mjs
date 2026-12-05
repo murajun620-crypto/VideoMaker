@@ -38,7 +38,7 @@ async function registerIsolation(signal) {
   }
 }
 
-async function openIsolatedWorker(workerUrl, signal, deadline) {
+async function openIsolatedWorker(workerUrl, signal, deadline, showProgress) {
   await registerIsolation(deadline);
   deadline.throwIfAborted();
   const frame = document.createElement('iframe');
@@ -80,7 +80,7 @@ async function openIsolatedWorker(workerUrl, signal, deadline) {
       port1.addEventListener('message', ({ data, ports }) => {
         if (data.type === 'ready') {
           // A painted status panel lets Edge treat the encoder as visible during the job.
-          frame.hidden = !data.showsProgress;
+          frame.hidden = !showProgress || !data.showsProgress;
           resolve();
         }
         if (data.type === 'unavailable') reject(new Error('The encoder could not open an isolated worker.'));
@@ -101,7 +101,7 @@ async function openIsolatedWorker(workerUrl, signal, deadline) {
   }
 }
 
-export async function openExportWorker(workerUrl, signal) {
+export async function openExportWorker(workerUrl, signal, { showProgress = true } = {}) {
   signal?.throwIfAborted();
   const url = new URL(workerUrl, mediaWorkerUrl);
   if (url.origin !== mediaWorkerUrl.origin || url.pathname !== mediaWorkerUrl.pathname
@@ -111,7 +111,7 @@ export async function openExportWorker(workerUrl, signal) {
     try {
       const timeout = AbortSignal.timeout(openTimeout);
       const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      return await openIsolatedWorker(url, signal, deadline);
+      return await openIsolatedWorker(url, signal, deadline, showProgress);
     } catch {
       signal?.throwIfAborted();
     }

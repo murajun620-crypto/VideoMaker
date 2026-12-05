@@ -1,13 +1,13 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
-import { openExportWorker } from './export-worker.mjs?v=2';
+import { openExportWorker } from './export-worker.mjs?v=3';
 import { planCpuExportUnits } from './cpu-export-plan.mjs';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
 import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-storage.mjs?v=2';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
-} from './export-timeline.mjs?v=5';
+} from './export-timeline.mjs?v=6';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const PARALLEL_CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.10/dist/esm/ffmpeg-core.js';
@@ -106,24 +106,7 @@ function abortError(signal) {
   return signal.reason ?? new DOMException('書き出しを中止しました。', 'AbortError');
 }
 
-export async function exportVideo({
-  clips,
-  title = '',
-  date = '',
-  round = '',
-  team = '',
-  opponent = '',
-  titleDuration = 3,
-  transitionDuration = 0.25,
-  resolution = 1080,
-  frameRate = 'auto',
-  qualityProfile = DEFAULT_QUALITY_PROFILE,
-  encodingMode = 'auto',
-  signal,
-  onProgress = () => {},
-  onVideoInfo,
-  onRouteNote,
-}) {
+function exportInputs({ clips, resolution = 1080, frameRate = 'auto', qualityProfile = DEFAULT_QUALITY_PROFILE, encodingMode = 'auto', signal }) {
   if (signal?.aborted) throw abortError(signal);
   if (!clips?.length) throw new Error('書き出す動画を選択してください。');
 
@@ -133,17 +116,17 @@ export async function exportVideo({
   validateExportFrameRate(frameRate);
   validateQualityProfile(qualityProfile);
   const files = clips.map((clip) => clip.file ?? clip);
-  const overlay = titleDuration > 0
-    ? await makeOverlay(width, height, { title, date, round, team, opponent }, signal, onProgress)
-    : null;
+  return { files, width, height, frameRate, qualityProfile, encodingMode };
+}
+
+async function runVideoWorker(request, { signal, onProgress = () => {}, onRouteNote }) {
   if (signal?.aborted) throw abortError(signal);
 
-  const exportId = globalThis.crypto?.randomUUID?.();
-  const worker = await openExportWorker(new URL(import.meta.url), signal);
+  const worker = await openExportWorker(new URL(import.meta.url), signal, { showProgress: !request.inspectOnly });
   let cancel;
   try {
     if (signal?.aborted) throw abortError(signal);
-    const { blob, videoInfo } = await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       cancel = () => reject(abortError(signal));
       signal?.addEventListener('abort', cancel, { once: true });
       worker.addEventListener('error', (event) => {
@@ -153,6 +136,7 @@ export async function exportVideo({
       worker.addEventListener('message', ({ data }) => {
         if (data.type === 'route') onRouteNote?.(data.note);
         if (data.type === 'progress') onProgress({ progress: Math.min(0.99, data.progress), stage: data.stage });
+        if (data.type === 'inspection' && request.inspectOnly) resolve(data.result);
         if (data.type === 'done') {
           if (data.blob instanceof Blob && data.blob.size) resolve(data);
           else reject(new Error('書き出したMP4を受け取れませんでした。'));
@@ -162,20 +146,39 @@ export async function exportVideo({
           reject(new Error(data.message, { cause: data.detail }));
         }
       });
-      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode, exportId });
+      worker.postMessage(request);
     });
-    if (videoInfo) onVideoInfo?.(videoInfo);
-    onProgress({ progress: 1, stage: '書き出し完了' });
-    return blob;
   } finally {
     signal?.removeEventListener('abort', cancel);
     worker.terminate();
-    if (exportId) {
+    if (request.exportId) {
       for (const purpose of [undefined, 'video', 'audio']) {
-        void cleanupCpuExportStorage(exportId, purpose).catch(console.warn);
+        void cleanupCpuExportStorage(request.exportId, purpose).catch(console.warn);
       }
     }
   }
+}
+
+export async function exportVideo(options) {
+  const settings = exportInputs(options);
+  const { titleDuration = 3, transitionDuration = 0.25, signal, onProgress = () => {} } = options;
+  const overlay = titleDuration > 0
+    ? await makeOverlay(settings.width, settings.height, options, signal, onProgress)
+    : null;
+  const { blob, videoInfo } = await runVideoWorker({
+    ...settings, titleDuration, transitionDuration, overlay, exportId: globalThis.crypto?.randomUUID?.(),
+  }, options);
+  if (videoInfo) options.onVideoInfo?.(videoInfo);
+  onProgress({ progress: 1, stage: '書き出し完了' });
+  return blob;
+}
+
+export async function inspectExportRoute(options) {
+  const settings = exportInputs(options);
+  if (settings.encodingMode === 'compatible') {
+    return { method: 'compatible', summary: '「CPU互換」が選択されています。GPUを試すには「GPU優先」を選んでください。' };
+  }
+  return runVideoWorker({ ...settings, transitionDuration: options.transitionDuration ?? 0.25, inspectOnly: true }, options);
 }
 
 function progress(progress, stage) {
@@ -228,7 +231,7 @@ function parseFrameRate(value) {
 }
 
 function scaleVideoFilter(width, height, qualityProfile, hdr) {
-  const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
+  const scaleFlags = qualityProfile === 'youtube' ? '' : ':flags=lanczos';
   const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'${scaleFlags}`;
   // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
   const color = hdr
@@ -645,7 +648,7 @@ function createVideoPreparer(options, onProgress) {
     core = undefined;
   };
   return {
-    async prepareVideoClip({ file, index, frameRate, frames, width, height, hdr, last }) {
+    async prepareVideoClip({ file, index, frameRate, frames, width, height, hdr, last, onProgress: onClipProgress }) {
       if (!core) {
         if (threads > 1) {
           try { core = await loadParallelFfmpeg(); }
@@ -675,7 +678,7 @@ function createVideoPreparer(options, onProgress) {
         ].join(',');
         const stage = `GPU用に素材 ${index + 1}/${options.files.length} の映像をCPUで準備中`;
         reportFfmpegProgress(engine, frameRate, frames, stage, {
-          base: 0.11 + 0.02 * index / options.files.length, span: 0.02 / options.files.length, onProgress,
+          base: 0, span: 1, onProgress: onClipProgress || onProgress,
         });
         runFfmpeg(engine, [
           '-hide_banner', '-loglevel', 'error', '-threads:v', '1', '-i', '/source/input',
@@ -694,6 +697,9 @@ function createVideoPreparer(options, onProgress) {
         if (fs.analyzePath(OUTPUT_PATH).exists) fs.unlink(OUTPUT_PATH);
         if (last) releaseCore();
       }
+    },
+    async releaseVideoClip(index) {
+      await storage?.removeFile(`input-${index}.mp4`);
     },
     async dispose() {
       releaseCore();
@@ -716,39 +722,50 @@ async function renderInWorker(options) {
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     let hardwareFraction = 0;
     const onHardwareProgress = (fraction, stage, routeNote) => {
-      if (routeNote) showRoute(routeNote);
+      if (routeNote && !options.inspectOnly) showRoute(`映像圧縮はWebCodecs（GPU優先） · ${routeNote}`);
       hardwareFraction = Math.max(hardwareFraction, fraction);
       progress(0.04 + 0.93 * hardwareFraction, stage);
     };
     const preparer = createVideoPreparer(options, onHardwareProgress);
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=10');
-      blob = await renderHardwareVideo({
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=11');
+      const output = await renderHardwareVideo({
         ...options,
         frameRate,
         qualityProfile,
         prepareVideoClip: preparer.prepareVideoClip,
+        releaseVideoClip: preparer.releaseVideoClip,
         onVideoInfo,
         onFrameRate: (selectedFrameRate) => { frameRate = selectedFrameRate; },
         onProgress: onHardwareProgress,
       });
+      if (options.inspectOnly) {
+        self.postMessage({ type: 'inspection', result: output });
+        return;
+      }
+      blob = output;
       if (!blob.size) throw new Error('書き出したMP4が空です。');
     } catch (error) {
       blob = undefined;
       const reason = error?.routeReason || (error?.code === 'GPU_FIXED_BITRATE_UNAVAILABLE'
         ? 'GPUで16 Mbpsを維持できませんでした' : error?.message || 'GPU処理を開始できませんでした');
-      fallbackMessage = `CPU互換に切り替えました · ${reason}`;
+      fallbackMessage = reason;
     } finally {
       await preparer.dispose();
     }
   } else if (options.encodingMode !== 'compatible') {
-    fallbackMessage = 'CPU互換に切り替えました · このブラウザではGPU用の映像処理APIを利用できません';
+    fallbackMessage = 'このブラウザではGPU用の映像処理APIを利用できません';
   }
 
+  if (options.inspectOnly) {
+    self.postMessage({ type: 'inspection', result: { method: 'compatible', summary: `CPU互換の見込み · ${fallbackMessage}` } });
+    return;
+  }
   if (!blob) {
-    if (fallbackMessage) showRoute(fallbackMessage);
-    blob = await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo, fallbackMessage);
+    const cpuStage = fallbackMessage ? `映像圧縮はCPU · ${fallbackMessage}` : '映像圧縮はCPU';
+    showRoute(cpuStage);
+    blob = await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo, cpuStage);
     if (fallbackMessage) videoInfo.routeNote = fallbackMessage;
   }
   self.postMessage({ type: 'done', blob, videoInfo });

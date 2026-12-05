@@ -120,16 +120,20 @@ async function nativeAacBitrate(media, clips) {
   throw new Error('このブラウザーのAACエンコーダーは書き出し設定に対応していません。');
 }
 
-export async function prepareHardwareAudio(media, clips, cpuOptions) {
-  if (!clips.some(({ audioTrack }) => audioTrack)) return null;
-
-  let bitrate;
+export async function inspectHardwareAudio(media, clips) {
+  if (!clips.some(({ audioTrack }) => audioTrack)) return {};
   try {
-    bitrate = await nativeAacBitrate(media, clips);
+    return { bitrate: await nativeAacBitrate(media, clips) };
   } catch (nativeError) {
+    return { nativeError, routeNote: `音声CPU（${nativeError.message.replace(/。$/, '')}）` };
+  }
+}
+
+export async function prepareHardwareAudio(media, clips, cpuOptions) {
+  const { bitrate, nativeError, routeNote } = await inspectHardwareAudio(media, clips);
+  if (nativeError) {
     if (!cpuOptions) throw nativeError;
     const note = nativeError.message.replace(/。$/, '');
-    const routeNote = `音声CPU（${note}）`;
     const onProgress = (fraction, stage) => cpuOptions.onProgress(fraction, stage, routeNote);
     const routeError = (cause) => {
       const detail = cause?.routeReason || (cause?.name === 'QuotaExceededError' ? cause.message : note);
@@ -156,6 +160,7 @@ export async function prepareHardwareAudio(media, clips, cpuOptions) {
     }
   }
 
+  if (!bitrate) return null;
   const source = new media.AudioSampleSource({ codec: 'aac', bitrate });
   return {
     source,

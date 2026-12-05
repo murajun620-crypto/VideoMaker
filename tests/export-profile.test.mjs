@@ -31,16 +31,18 @@ test('high quality defaults to double the YouTube bitrate targets', () => {
   }
 });
 
-test('output quality accepts high or YouTube only', async () => {
-  for (const profile of ['high', 'youtube']) assert.doesNotThrow(() => validateQualityProfile(profile));
+test('accepts the supported export quality profiles', async () => {
+  for (const profile of ['high', 'gpu-balanced', 'youtube']) assert.doesNotThrow(() => validateQualityProfile(profile));
   for (const profile of ['auto', '', 1, null]) assert.throws(() => validateQualityProfile(profile));
   await assert.rejects(exportVideo({ clips: [{}], qualityProfile: 'other' }), /画質/);
 });
 
-test('the fixed 16 Mbps rate applies to high quality 1080p30 only', () => {
+test('1080p30 starts at fixed 16 Mbps in high and GPU-adaptive quality', () => {
   for (const height of [480, 720, 1080]) {
     for (const fps of [30, 60]) {
       assert.equal(usesFixedVideoBitrate(height, fps, 'high'), height === 1080 && fps === 30);
+      assert.equal(usesFixedVideoBitrate(height, fps, 'gpu-balanced'), height === 1080 && fps === 30);
+      assert.equal(getVideoBitrate(height, fps, 'gpu-balanced'), getVideoBitrate(height, fps, 'high'));
       assert.equal(usesFixedVideoBitrate(height, fps, 'youtube'), false);
     }
   }
