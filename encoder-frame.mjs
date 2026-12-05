@@ -1,4 +1,6 @@
 const allowedWorker = new URL('./media-export.mjs', import.meta.url);
+const progressBar = document.getElementById('progress');
+const percent = document.getElementById('percent');
 
 function connect({ origin, source, data, ports }) {
   if (origin !== location.origin || source !== parent || parent === window
@@ -25,6 +27,11 @@ function connect({ origin, source, data, ports }) {
   };
   window.addEventListener('pagehide', terminate, { once: true });
   worker.addEventListener('message', ({ data, ports }) => {
+    if (data?.type === 'progress' && Number.isFinite(data.progress)) {
+      const value = Math.max(0, Math.min(0.99, data.progress));
+      if (progressBar) progressBar.value = value;
+      if (percent) percent.textContent = `${Math.floor(value * 100)}%`;
+    }
     try {
       port.postMessage({ type: 'message', data }, ports);
     } catch {
@@ -48,7 +55,7 @@ function connect({ origin, source, data, ports }) {
   });
   port.addEventListener('messageerror', () => port.postMessage({ type: 'messageerror' }));
   port.start();
-  port.postMessage({ type: 'ready' });
+  port.postMessage({ type: 'ready', showsProgress: Boolean(progressBar && percent) });
 }
 
 window.addEventListener('message', connect);

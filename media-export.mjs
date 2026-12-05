@@ -1,6 +1,6 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
-import { openExportWorker } from './export-worker.mjs';
+import { openExportWorker } from './export-worker.mjs?v=2';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,

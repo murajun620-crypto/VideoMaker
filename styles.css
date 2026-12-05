@@ -160,6 +160,19 @@ input[type="checkbox"] { flex: none; accent-color: var(--accent); width: 17px; h
 .progress-row { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; color: var(--muted); font-size: .83rem; }
 .progress-row progress { flex: 1; min-width: 0; height: 10px; accent-color: var(--accent); }
 .progress-row span { min-width: 38px; text-align: right; }
+.encoder-progress-frame {
+  position: fixed;
+  z-index: 5;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  width: min(18rem, calc(100vw - 32px));
+  height: 54px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px #17162c26;
+  pointer-events: none;
+}
 .workspace-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; margin-top: 20px; color: var(--muted); text-align: center; font-size: .77rem; }
 .workspace-footer span { display: inline-flex; align-items: center; gap: 6px; }
 .workspace-footer .icon { width: 15px; height: 15px; }

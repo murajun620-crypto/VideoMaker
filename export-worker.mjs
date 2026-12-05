@@ -43,6 +43,10 @@ async function openIsolatedWorker(workerUrl, signal, deadline) {
   deadline.throwIfAborted();
   const frame = document.createElement('iframe');
   frame.hidden = true;
+  frame.className = 'encoder-progress-frame';
+  frame.title = 'MP4書き出しの進捗';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
   frame.allow = 'cross-origin-isolated';
   frame.src = frameUrl.href;
   const { port1, port2 } = new MessageChannel();
@@ -74,7 +78,11 @@ async function openIsolatedWorker(workerUrl, signal, deadline) {
         }
       }, { once: true });
       port1.addEventListener('message', ({ data, ports }) => {
-        if (data.type === 'ready') resolve();
+        if (data.type === 'ready') {
+          // A painted status panel lets Edge treat the encoder as visible during the job.
+          frame.hidden = !data.showsProgress;
+          resolve();
+        }
         if (data.type === 'unavailable') reject(new Error('The encoder could not open an isolated worker.'));
         if (data.type === 'message') transport.dispatchEvent(new MessageEvent('message', { data: data.data, ports }));
         if (data.type === 'messageerror') transport.dispatchEvent(new MessageEvent('messageerror'));
