@@ -1,4 +1,4 @@
-import { formatMatchup, getTitleTiming } from './match-details.mjs?v=2';
+import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 
 const FRAME_RATE = 30;
 const SAMPLE_RATE = 48_000;
@@ -8,26 +8,27 @@ const OVERLAY_PATH = '/title.png';
 const PROBE_PATH = '/probe.json';
 const FONT_FAMILY = '"Noto Sans JP", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif';
 
-export function drawTitleOverlay(context, { title = '', round = '', team = '', opponent = '' } = {}) {
-  const main = title.trim();
-  const detail = [round.trim(), formatMatchup({ team, opponent })].filter(Boolean).join('  /  ');
-  if (!main && !detail) return false;
+export function drawTitleOverlay(context, { title = '', date = '', round = '', team = '', opponent = '' } = {}) {
+  const { stage, main, detail } = getTitleLines({ title, date, round, team, opponent });
+  if (!stage && !main && !detail) return false;
 
   const { width, height } = context.canvas;
   const left = width * 0.055;
   const padding = width * 0.017;
   const maxWidth = width * 0.89;
-  const titleSize = width * 0.036;
+  const gap = width * 0.004;
+  const stageSize = width * 0.023;
+  const mainSize = width * 0.036;
   const detailSize = width * 0.019;
-  const titleFont = `700 ${titleSize}px ${FONT_FAMILY}`;
-  const detailFont = `600 ${detailSize}px ${FONT_FAMILY}`;
-  const lines = [];
-  if (main) lines.push({ text: main, font: titleFont, size: titleSize, color: '#ffffff' });
-  if (detail) lines.push({ text: detail, font: detailFont, size: detailSize, color: '#e0d8f5' });
+  const lines = [
+    { text: stage, font: `700 ${stageSize}px ${FONT_FAMILY}`, size: stageSize, color: '#ddd2ff' },
+    { text: main, font: `700 ${mainSize}px ${FONT_FAMILY}`, size: mainSize, color: '#ffffff' },
+    { text: detail, font: `600 ${detailSize}px ${FONT_FAMILY}`, size: detailSize, color: '#e0d8f5' },
+  ].filter(({ text }) => text);
 
   context.save();
   let contentWidth = 0;
-  let cardHeight = padding * 2;
+  let cardHeight = padding * 2 + gap * (lines.length - 1);
   for (const line of lines) {
     context.font = line.font;
     contentWidth = Math.max(contentWidth, context.measureText(line.text).width);
@@ -46,7 +47,7 @@ export function drawTitleOverlay(context, { title = '', round = '', team = '', o
     context.font = line.font;
     context.fillStyle = line.color;
     context.fillText(line.text, left + padding, y + line.size * 0.6, cardWidth - padding * 2);
-    y += line.size * 1.2;
+    y += line.size * 1.2 + gap;
   }
   context.restore();
   return true;
@@ -71,6 +72,7 @@ function abortError(signal) {
 export async function exportVideo({
   clips,
   title = '',
+  date = '',
   round = '',
   team = '',
   opponent = '',
@@ -87,7 +89,7 @@ export async function exportVideo({
   const width = new Map([[480, 854], [720, 1280], [1080, 1920]]).get(height);
   if (!width) throw new Error('書き出し解像度を選択してください。');
   const files = clips.map((clip) => clip.file ?? clip);
-  const overlay = titleDuration > 0 ? await makeOverlay(width, height, { title, round, team, opponent }) : null;
+  const overlay = titleDuration > 0 ? await makeOverlay(width, height, { title, date, round, team, opponent }) : null;
   if (signal?.aborted) throw abortError(signal);
 
   const worker = new Worker(new URL(import.meta.url), { type: 'module', name: 'videomaker-export' });

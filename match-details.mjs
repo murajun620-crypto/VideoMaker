@@ -21,6 +21,29 @@ export function formatMatchup({ team = '', opponent = '' }) {
   return team || (opponent && `対戦相手 ${opponent}`);
 }
 
+function formatMatchDate(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')) return '';
+  const day = new Date(`${date}T00:00:00Z`);
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) return '';
+  return `${day.getUTCFullYear()}年${day.getUTCMonth() + 1}月${day.getUTCDate()}日`;
+}
+
+export function getTitleLines({ title = '', date = '', round = '', team = '', opponent = '' } = {}) {
+  const event = title.trim();
+  const stage = round.trim();
+  const matchup = formatMatchup({ team: team.trim(), opponent: opponent.trim() });
+  const day = formatMatchDate(date);
+
+  if (matchup || stage) {
+    return {
+      stage: matchup ? stage : '',
+      main: matchup || stage,
+      detail: [event, day].filter(Boolean).join('  /  '),
+    };
+  }
+  return { stage: '', main: event || day, detail: event ? day : '' };
+}
+
 function youtubeText(value) {
   return value.trim().replaceAll('<', '＜').replaceAll('>', '＞');
 }

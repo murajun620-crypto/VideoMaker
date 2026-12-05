@@ -1,6 +1,6 @@
 import { compareClips, getDroppedFiles, isVideoFile, readCaptureTime } from './clips.mjs';
-import { createYouTubeMetadata, formatMatchup, getTitleOpacity } from './match-details.mjs?v=2';
-import { exportVideo } from './media-export.mjs?v=2';
+import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=3';
+import { exportVideo } from './media-export.mjs?v=3';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
 } from './youtube.mjs';
@@ -10,6 +10,7 @@ const clipList = byId('clip-list');
 const video = byId('preview-video');
 const titleOverlay = byId('title-overlay');
 const titleDuration = byId('title-duration');
+const matchDate = byId('match-date');
 const exportButton = byId('export-button');
 const teamSelect = byId('team-select');
 const teamDialog = byId('team-dialog');
@@ -36,6 +37,7 @@ let previewingResult = false;
 let previewTitleEnabled = false;
 let titleEndsWithClip = false;
 let titleFrame = 0;
+let matchDateEdited = false;
 let exportController = null;
 let result = null;
 let uploadController = null;
@@ -62,7 +64,21 @@ function formatSize(bytes) {
 
 function getTitle() {
   const [title, round, opponent] = titleInputs.map((input) => input.value.trim());
-  return { title, round, team: teamSettings.selected, opponent };
+  return { title, date: matchDate.value, round, team: teamSettings.selected, opponent };
+}
+
+function syncMatchDate(clip) {
+  if (matchDateEdited) return;
+  if ((clip?.source !== 'recorded' && clip?.source !== 'container') || !Number.isFinite(clip.timestamp)) {
+    matchDate.value = '';
+    return;
+  }
+
+  const date = new Date(clip.timestamp);
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  matchDate.value = `${year}-${month}-${day}`;
 }
 
 function teamKey(name) {
@@ -176,16 +192,16 @@ function animateTitle() {
 }
 
 function updateTitlePreview() {
-  const { title, round, team, opponent } = getTitle();
-  const details = [round, formatMatchup({ team, opponent })].filter(Boolean).join('  /  ');
-  for (const [id, text] of [['overlay-title', title], ['overlay-details', details]]) {
+  const selection = selectedClips();
+  syncMatchDate(selection[0]);
+  const { stage, main, detail } = getTitleLines(getTitle());
+  for (const [id, text] of [['overlay-round', stage], ['overlay-title', main], ['overlay-details', detail]]) {
     const line = byId(id);
     line.textContent = text;
     line.hidden = !text;
   }
-  const selection = selectedClips();
   const opening = !previewClip || previewClip === selection[0];
-  previewTitleEnabled = !previewingResult && opening && byId('show-title').checked && Boolean(title || details);
+  previewTitleEnabled = !previewingResult && opening && byId('show-title').checked && Boolean(main);
   titleEndsWithClip = selection.length === 1;
   updateTitleOpacity();
 }
@@ -244,7 +260,7 @@ function updateEditorControls() {
   byId('selected-count').textContent = `${selected}件を書き出しに使用`;
   byId('select-all').checked = selected > 0 && selected === clips.length;
   byId('select-all').indeterminate = selected > 0 && selected < clips.length;
-  for (const control of [...titleInputs, ...renderOptions, teamSelect, byId('manage-teams'), byId('select-all'), byId('add-files'), byId('add-folder')]) {
+  for (const control of [...titleInputs, matchDate, ...renderOptions, teamSelect, byId('manage-teams'), byId('select-all'), byId('add-files'), byId('add-folder')]) {
     control.disabled = exporting;
   }
   for (const control of clipList.querySelectorAll('input, .clip-remove')) control.disabled = exporting;
@@ -396,6 +412,11 @@ for (const input of [...titleInputs, ...renderOptions]) {
     updateTitlePreview();
   });
 }
+matchDate.addEventListener('input', () => {
+  matchDateEdited = true;
+  markEdited();
+  updateTitlePreview();
+});
 byId('show-title').addEventListener('change', updateTitlePreview);
 
 renderTeamSelect();

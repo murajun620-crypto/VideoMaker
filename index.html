@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#f5f6fa">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=2">
-  <script type="module" src="./app.mjs?v=2"></script>
+  <link rel="stylesheet" href="./styles.css?v=3">
+  <script type="module" src="./app.mjs?v=3"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -53,6 +53,7 @@
             <p id="preview-message">動画を追加するとここに表示されます</p>
           </div>
           <div id="title-overlay" class="title-overlay" hidden>
+            <span id="overlay-round" class="overlay-round" hidden></span>
             <span id="overlay-title" class="overlay-title" hidden></span>
             <span id="overlay-details" class="overlay-details" hidden></span>
           </div>
@@ -68,13 +69,16 @@
           <h2 id="title-heading"><svg class="icon" aria-hidden="true"><use href="#i-type"/></svg>冒頭テロップ</h2>
         </header>
         <div class="settings-fields">
-          <label class="field"><span>大会名</span><input id="event-title" type="text" maxlength="80" placeholder="例）地区大会" autocomplete="off"></label>
-          <label class="field"><span>ラウンド</span><input id="round" type="text" maxlength="40" placeholder="例）準決勝" autocomplete="off"></label>
+          <div class="match-fields">
+            <label class="field"><span>ラウンド</span><input id="round" type="text" maxlength="40" placeholder="例）準決勝" autocomplete="off"></label>
+            <label class="field"><span>試合日</span><input id="match-date" type="date"></label>
+          </div>
           <div class="team-field">
             <label class="field"><span>チーム</span><select id="team-select"><option value="">指定なし</option></select></label>
             <button id="manage-teams" class="button button-secondary" type="button">チーム管理</button>
           </div>
           <label class="field"><span>対戦相手</span><input id="opponent" type="text" maxlength="80" placeholder="例）青葉クラブ" autocomplete="off"></label>
+          <label class="field"><span>大会名</span><input id="event-title" type="text" maxlength="80" placeholder="例）地区大会" autocomplete="off"></label>
         </div>
         <div class="setting-options">
           <label class="field"><span>表示時間</span><select id="title-duration"><option value="2">2秒</option><option value="3" selected>3秒</option><option value="5">5秒</option><option value="8">8秒</option></select></label>
