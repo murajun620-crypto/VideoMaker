@@ -1,0 +1,28 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+
+const types = new Map([
+  ['index.html', 'text/html'], ['privacy.html', 'text/html'], ['styles.css', 'text/css'],
+  ['favicon.svg', 'image/svg+xml'], ['app.mjs', 'text/javascript'], ['clips.mjs', 'text/javascript'],
+  ['match-details.mjs', 'text/javascript'], ['media-export.mjs', 'text/javascript'], ['youtube.mjs', 'text/javascript'],
+]);
+const port = Number(process.argv[2] || 4173);
+
+createServer(async (request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+  const type = types.get(name);
+  if (!type || !['GET', 'HEAD'].includes(request.method)) {
+    response.writeHead(404).end('Not found');
+    return;
+  }
+  try {
+    const bytes = await readFile(new URL(`../${name}`, import.meta.url));
+    response.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-cache' });
+    response.end(request.method === 'HEAD' ? undefined : bytes);
+  } catch {
+    response.writeHead(500).end('Could not read asset');
+  }
+}).listen(port, 'localhost', () => {
+  console.log(`MatchCut: http://localhost:${port}/`);
+});

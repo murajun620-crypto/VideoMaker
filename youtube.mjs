@@ -1,0 +1,259 @@
+const IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client';
+const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
+const UPLOAD_ORIGINS = ['https://www.googleapis.com', 'https://youtube.googleapis.com'];
+const CHUNK_BYTES = 8 * 1024 * 1024;
+const RETRY_LIMIT = 5;
+const PRIVACY_VALUES = ['private', 'unlisted', 'public'];
+
+let identityPromise;
+
+function identityClient() {
+  return globalThis.google?.accounts?.oauth2;
+}
+
+export function loadYouTubeIdentity() {
+  const identity = identityClient();
+  if (identity) return Promise.resolve(identity);
+  if (identityPromise) return identityPromise;
+
+  identityPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = IDENTITY_SCRIPT;
+    script.async = true;
+
+    const complete = () => {
+      clearTimeout(timeout);
+      const loadedIdentity = identityClient();
+      if (loadedIdentity) {
+        resolve(loadedIdentity);
+        return;
+      }
+      script.remove();
+      reject(new Error('Google の認証を読み込めませんでした。通信を確認して、もう一度お試しください。'));
+    };
+
+    const timeout = setTimeout(complete, 20000);
+    script.addEventListener('load', complete, { once: true });
+    script.addEventListener('error', complete, { once: true });
+    document.head.append(script);
+  }).catch((error) => {
+    identityPromise = undefined;
+    throw error;
+  });
+
+  return identityPromise;
+}
+
+// Trigger this from a click after loadYouTubeIdentity has finished, while the popup can open.
+export function requestYouTubeAccess(clientId, { signal } = {}) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const id = clientId?.trim();
+    if (!id || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) {
+      throw new Error('Google の OAuth クライアント ID を入力してください。');
+    }
+    const identity = identityClient();
+    if (!identity) throw new Error('Google の認証を読み込んでいます。少し待ってからお試しください。');
+
+    const abort = () => finish(signal.reason ?? new DOMException('中止しました。', 'AbortError'));
+    const finish = (error, accessToken) => {
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve(accessToken);
+    };
+
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const client = identity.initTokenClient({
+        client_id: id,
+        scope: UPLOAD_SCOPE,
+        include_granted_scopes: false,
+        callback: (response) => {
+          if (response.error || !response.access_token || !identity.hasGrantedAllScopes(response, UPLOAD_SCOPE)) {
+            finish(new Error('アップロードに必要な YouTube へのアクセスが許可されませんでした。'));
+            return;
+          }
+          finish(null, response.access_token);
+        },
+        error_callback: ({ type }) => {
+          if (type === 'popup_closed') {
+            finish(new DOMException('Google の認証画面を閉じました。', 'AbortError'));
+            return;
+          }
+          finish(new Error('Google の認証画面を開けませんでした。ポップアップの設定を確認してください。'));
+        },
+      });
+      client.requestAccessToken({ prompt: 'select_account' });
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+export async function revokeYouTubeAccess(accessToken) {
+  if (!accessToken) return;
+  const identity = await loadYouTubeIdentity();
+  await new Promise((resolve, reject) => {
+    const failure = () => new Error('連携を解除できませんでした。Google アカウントの接続済みアプリから解除できます。');
+    const timeout = setTimeout(() => reject(failure()), 20000);
+    try {
+      identity.revoke(accessToken, (response) => {
+        clearTimeout(timeout);
+        if (response?.successful) resolve();
+        else reject(failure());
+      });
+    } catch {
+      clearTimeout(timeout);
+      reject(failure());
+    }
+  });
+}
+
+export function validateYouTubeUpload({ title, description = '', privacy = 'private', madeForKids }) {
+  if (typeof title !== 'string' || !title.trim() || [...title].length > 100 || /[<>]/.test(title)) {
+    throw new Error('YouTube のタイトルは 1〜100 文字で入力し、< と > は除いてください。');
+  }
+  if (typeof description !== 'string' || new TextEncoder().encode(description).length > 5000 || /[<>]/.test(description)) {
+    throw new Error('YouTube の説明は UTF-8 で 5,000 バイト以内にし、< と > は除いてください。');
+  }
+  if (!PRIVACY_VALUES.includes(privacy)) throw new Error('YouTube の公開範囲を選択してください。');
+  if (typeof madeForKids !== 'boolean') throw new Error('子ども向けの動画かどうかを選択してください。');
+}
+
+function request(method, url, { headers, body, signal, onProgress, timeout = 30000 }) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    xhr.open(method, url);
+    xhr.timeout = timeout;
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    if (onProgress) xhr.upload.addEventListener('progress', (event) => onProgress(event.loaded));
+    xhr.onload = xhr.onerror = xhr.ontimeout = () => resolve(xhr);
+    xhr.onabort = () => reject(signal?.reason ?? new DOMException('アップロードを中止しました。', 'AbortError'));
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      xhr.send(body);
+    } catch (error) {
+      signal?.removeEventListener('abort', abort);
+      reject(error);
+    }
+  });
+}
+
+function readResponse(response) {
+  try {
+    return JSON.parse(response.responseText);
+  } catch {
+    return null;
+  }
+}
+
+function uploadError(response) {
+  const { status } = response;
+  const reason = readResponse(response)?.error?.errors?.[0]?.reason;
+  if (!status) return new Error('YouTube と通信できませんでした。接続を確認してください。');
+  if (status === 401) return new Error('Google の認証が切れました。もう一度認証してアップロードしてください。');
+  if (reason === 'uploadLimitExceeded') return new Error('この YouTube チャンネルのアップロード上限に達しました。');
+  if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') return new Error('YouTube API の利用上限に達しました。');
+  if (reason === 'youtubeSignupRequired' || reason === 'channelNotFound') return new Error('選択した Google アカウントに YouTube チャンネルが見つかりません。');
+  if (reason === 'accessNotConfigured' || reason === 'insufficientPermissions') return new Error('YouTube Data API の有効化と Google の認証設定を確認してください。');
+  if (status === 404 || status === 410) return new Error('YouTube のアップロードセッションが終了しました。もう一度アップロードしてください。');
+  return new Error(`YouTube にアップロードできませんでした（HTTP ${status}）。`);
+}
+
+function waitForRetry(milliseconds, signal) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, milliseconds);
+    const abort = () => {
+      clearTimeout(timeout);
+      reject(signal.reason ?? new DOMException('アップロードを中止しました。', 'AbortError'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export async function uploadToYouTube({
+  blob, accessToken, title, description = '', privacy = 'private', madeForKids, signal, onProgress = () => {},
+}) {
+  validateYouTubeUpload({ title, description, privacy, madeForKids });
+  if (!(blob instanceof Blob) || !blob.size) throw new Error('アップロードする MP4 がありません。');
+  if (typeof accessToken !== 'string' || !accessToken) throw new Error('Google アカウントを認証してください。');
+
+  const uploadUrl = new URL(UPLOAD_ENDPOINT);
+  uploadUrl.search = new URLSearchParams({ part: 'snippet,status', uploadType: 'resumable' }).toString();
+  const authorization = { Authorization: `Bearer ${accessToken}` };
+  const mimeType = 'video/mp4';
+  const size = blob.size;
+  const metadata = { snippet: { title, description }, status: { privacyStatus: privacy, selfDeclaredMadeForKids: madeForKids } };
+  onProgress(0);
+  const initial = await request('POST', uploadUrl, {
+    headers: { ...authorization, 'Content-Type': 'application/json', 'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(size) },
+    body: JSON.stringify(metadata),
+    signal,
+  });
+  if (initial.status !== 200 && initial.status !== 201) throw uploadError(initial);
+
+  const location = initial.getResponseHeader('Location');
+  if (!location) throw new Error('YouTube からアップロード先を取得できませんでした。');
+  const session = new URL(location, uploadUrl);
+  if (!UPLOAD_ORIGINS.includes(session.origin) || session.pathname !== uploadUrl.pathname || session.username || session.password) {
+    throw new Error('YouTube から予期しないアップロード先が返されました。');
+  }
+
+  let offset = 0;
+  let retries = 0;
+  let checkingStatus = false;
+  for (;;) {
+    const end = Math.min(offset + CHUNK_BYTES, size);
+    const probe = checkingStatus || offset === size;
+    const response = await request('PUT', session, {
+      headers: {
+        ...authorization,
+        'Content-Type': mimeType,
+        'Content-Range': probe ? `bytes */${size}` : `bytes ${offset}-${end - 1}/${size}`,
+      },
+      body: probe ? null : blob.slice(offset, end, mimeType),
+      signal,
+      timeout: probe ? 30000 : 300000,
+      onProgress: probe ? undefined : (loaded) => onProgress(Math.min((offset + loaded) / size, 0.99)),
+    });
+
+    if (response.status === 200 || response.status === 201) {
+      const video = readResponse(response);
+      if (!video?.id) throw new Error('YouTube から動画 ID を取得できませんでした。YouTube Studio を確認してください。');
+      onProgress(1);
+      return { id: video.id, url: `https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}`, privacy: video.status?.privacyStatus ?? privacy };
+    }
+
+    if (response.status === 308) {
+      const range = response.getResponseHeader('Range');
+      const match = /^bytes\s*=\s*0-(\d+)$/i.exec(range ?? '');
+      const received = match ? Number(match[1]) + 1 : 0;
+      if ((range && !match) || received < offset || received > size || (!probe && received > end)) {
+        throw new Error('YouTube からアップロードの進行状況を取得できませんでした。');
+      }
+      checkingStatus = false;
+      if (received > offset) {
+        offset = received;
+        retries = 0;
+        onProgress(Math.min(offset / size, 0.99));
+        continue;
+      }
+      if (probe && offset < size) continue;
+    } else if (![0, 429, 500, 502, 503, 504].includes(response.status)) {
+      throw uploadError(response);
+    }
+
+    if (retries === RETRY_LIMIT) throw uploadError(response);
+    await waitForRetry(1000 * 2 ** retries + Math.random() * 500, signal);
+    retries += 1;
+    checkingStatus = true;
+  }
+}

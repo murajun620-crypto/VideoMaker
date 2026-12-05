@@ -1,0 +1,284 @@
+import { formatMatchup } from './match-details.mjs';
+
+const FRAME_RATE = 30;
+const SAMPLE_RATE = 48_000;
+const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
+const OUTPUT_PATH = '/output.mp4';
+const OVERLAY_PATH = '/title.png';
+const PROBE_PATH = '/probe.json';
+const FONT_FAMILY = '"Noto Sans JP", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif';
+
+export function drawTitleOverlay(context, { title = '', round = '', team = '', opponent = '' } = {}) {
+  const main = title.trim();
+  const detail = [round.trim(), formatMatchup({ team, opponent })].filter(Boolean).join('  /  ');
+  if (!main && !detail) return false;
+
+  const { width, height } = context.canvas;
+  const left = width * 0.055;
+  const padding = width * 0.017;
+  const maxWidth = width * 0.89;
+  const titleSize = width * 0.036;
+  const detailSize = width * 0.019;
+  const titleFont = `700 ${titleSize}px ${FONT_FAMILY}`;
+  const detailFont = `600 ${detailSize}px ${FONT_FAMILY}`;
+  const lines = [];
+  if (main) lines.push({ text: main, font: titleFont, size: titleSize, color: '#ffffff' });
+  if (detail) lines.push({ text: detail, font: detailFont, size: detailSize, color: '#e0d8f5' });
+
+  context.save();
+  let contentWidth = 0;
+  let cardHeight = padding * 2;
+  for (const line of lines) {
+    context.font = line.font;
+    contentWidth = Math.max(contentWidth, context.measureText(line.text).width);
+    cardHeight += line.size * 1.2;
+  }
+  const top = height * 0.93 - cardHeight;
+  const cardWidth = Math.min(maxWidth, contentWidth + padding * 2);
+  context.fillStyle = 'rgba(18, 18, 28, 0.86)';
+  context.fillRect(left, top, cardWidth, cardHeight);
+  context.fillStyle = '#a78bfa';
+  context.fillRect(left, top, Math.max(2, width * 0.0032), cardHeight);
+  context.textBaseline = 'middle';
+
+  let y = top + padding;
+  for (const line of lines) {
+    context.font = line.font;
+    context.fillStyle = line.color;
+    context.fillText(line.text, left + padding, y + line.size * 0.6, cardWidth - padding * 2);
+    y += line.size * 1.2;
+  }
+  context.restore();
+  return true;
+}
+
+async function makeOverlay(width, height, text) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('テロップを描画できませんでした。');
+  if (!drawTitleOverlay(context, text)) return null;
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('テロップの画像を作成できませんでした。');
+  return blob;
+}
+
+function abortError(signal) {
+  return signal.reason ?? new DOMException('書き出しを中止しました。', 'AbortError');
+}
+
+export async function exportVideo({
+  clips,
+  title = '',
+  round = '',
+  team = '',
+  opponent = '',
+  titleDuration = 3,
+  transitionDuration = 0.25,
+  resolution = 1080,
+  signal,
+  onProgress = () => {},
+}) {
+  if (signal?.aborted) throw abortError(signal);
+  if (!clips?.length) throw new Error('書き出す動画を選択してください。');
+
+  const height = Number.parseInt(resolution, 10);
+  const width = new Map([[480, 854], [720, 1280], [1080, 1920]]).get(height);
+  if (!width) throw new Error('書き出し解像度を選択してください。');
+  const files = clips.map((clip) => clip.file ?? clip);
+  const overlay = titleDuration > 0 ? await makeOverlay(width, height, { title, round, team, opponent }) : null;
+  if (signal?.aborted) throw abortError(signal);
+
+  const worker = new Worker(new URL(import.meta.url), { type: 'module', name: 'videomaker-export' });
+  let cancel;
+  try {
+    return await new Promise((resolve, reject) => {
+      cancel = () => reject(abortError(signal));
+      signal?.addEventListener('abort', cancel, { once: true });
+      worker.addEventListener('error', (event) => {
+        reject(new Error('変換処理を起動できませんでした。HTTPS または localhost から開いてください。', { cause: event }));
+      });
+      worker.addEventListener('messageerror', () => reject(new Error('書き出し結果を受け取れませんでした。')));
+      worker.addEventListener('message', ({ data }) => {
+        if (data.type === 'progress') onProgress({ progress: data.progress, stage: data.stage });
+        if (data.type === 'done') resolve(new Blob([data.bytes], { type: 'video/mp4' }));
+        if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
+      });
+      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration });
+    });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    worker.terminate();
+  }
+}
+
+function progress(progress, stage) {
+  self.postMessage({ type: 'progress', progress, stage });
+}
+
+function probeClip(engine, path, name) {
+  engine.ffprobe(
+    '-v', 'error',
+    '-show_entries', 'stream=index,codec_type,width,height,start_time,duration,color_transfer:stream_disposition=attached_pic:format=start_time,duration',
+    '-of', 'json', '-o', PROBE_PATH, path,
+  );
+  engine.reset();
+  let probe;
+  try {
+    probe = JSON.parse(engine.FS.readFile(PROBE_PATH, { encoding: 'utf8' }));
+    engine.FS.unlink(PROBE_PATH);
+  } catch (error) {
+    throw new Error(`「${name}」の動画情報を読み取れませんでした。`, { cause: error });
+  }
+
+  const video = probe.streams?.find((stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+  if (!video) throw new Error(`「${name}」に映像トラックがありません。`);
+  const audio = probe.streams.find((stream) => stream.codec_type === 'audio');
+  const videoStart = Number(video.start_time) || 0;
+  const fileStart = Number(probe.format?.start_time) || 0;
+  const duration = Number(video.duration) || Number(probe.format?.duration) - (videoStart - fileStart);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error(`「${name}」の動画の長さを取得できませんでした。`);
+  }
+
+  return {
+    path,
+    videoIndex: video.index,
+    audioIndex: audio?.index,
+    audioOffset: videoStart - fileStart,
+    // A shared frame count makes each picture and soundtrack end together.
+    frames: Math.max(1, Math.round(duration * FRAME_RATE)),
+    hdr: ['smpte2084', 'arib-std-b67'].includes(video.color_transfer),
+  };
+}
+
+function seconds(frames) {
+  return (frames / FRAME_RATE).toFixed(6);
+}
+
+function makeCommand(clips, { width, height, overlay, titleDuration, transitionDuration }) {
+  const fadeFrames = Math.max(0, Math.round(transitionDuration * FRAME_RATE));
+  const overlaps = clips.slice(1).map((clip, index) =>
+    Math.min(fadeFrames, Math.floor(Math.min(clips[index].frames, clip.frames) / 2)),
+  );
+  const useFade = overlaps.some((frames) => frames > 0);
+  const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
+  const inputs = clips.flatMap(({ path }) => ['-i', path]);
+  const filters = [];
+
+  clips.forEach((clip, index) => {
+    const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'`;
+    // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
+    const color = clip.hdr
+      ? ',zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius,zscale=transfer=bt709:matrix=bt709:range=limited'
+      : ':out_color_matrix=bt709:out_range=tv';
+    filters.push(
+      `[${index}:${clip.videoIndex}]setpts=PTS-STARTPTS,fps=${FRAME_RATE}:start_time=0:eof_action=pass,`
+      + `${scale}${color},format=${workingFormat},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`
+      + `tpad=stop_mode=clone:stop_duration=0.2,trim=end_frame=${clip.frames},settb=1/${FRAME_RATE},setpts=N[v${index}]`,
+    );
+
+    const sampleCount = clip.frames * SAMPLE_RATE / FRAME_RATE;
+    const audio = clip.audioIndex === undefined
+      ? `anullsrc=r=${SAMPLE_RATE}:cl=stereo`
+      : `[${index}:${clip.audioIndex}]asetpts=PTS-(${clip.audioOffset.toFixed(6)})/TB,aresample=${SAMPLE_RATE}:async=1:first_pts=0,apad`;
+    filters.push(`${audio},aformat=sample_fmts=fltp:sample_rates=${SAMPLE_RATE}:channel_layouts=stereo,atrim=end_sample=${sampleCount},asetpts=N/SR/TB[a${index}]`);
+  });
+
+  let video = '[v0]';
+  let audio = '[a0]';
+  let totalFrames = clips[0].frames;
+  for (const [index, overlap] of overlaps.entries()) {
+    const next = index + 1;
+    const mergedVideo = `[vj${next}]`;
+    const mergedAudio = `[aj${next}]`;
+    if (overlap > 0) {
+      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(totalFrames - overlap)}${mergedVideo}`);
+      filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * SAMPLE_RATE / FRAME_RATE}:c1=qsin:c2=qsin${mergedAudio}`);
+    } else {
+      filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${FRAME_RATE}${mergedVideo}`);
+      filters.push(`${audio}[a${next}]concat=n=2:v=0:a=1,asetpts=N/SR/TB${mergedAudio}`);
+    }
+    totalFrames += clips[next].frames - overlap;
+    video = mergedVideo;
+    audio = mergedAudio;
+  }
+
+  if (overlay) {
+    inputs.push('-i', OVERLAY_PATH);
+    filters.push(`${video}[${clips.length}:v:0]overlay=enable='lt(t,${Number(titleDuration)})':format=auto[vtitle]`);
+    video = '[vtitle]';
+  }
+
+  return {
+    totalFrames,
+    args: [
+      '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
+      '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
+      '-r', String(FRAME_RATE), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+      '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
+      '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', OUTPUT_PATH,
+    ],
+  };
+}
+
+async function renderInWorker(options) {
+  progress(0.01, '変換エンジンを読み込み中');
+  let engine;
+  try {
+    const { default: createEngine } = await import(CORE_URL);
+    const wasmURL = new URL('ffmpeg-core.wasm', CORE_URL).href;
+    engine = await createEngine({ locateFile: () => wasmURL });
+  } catch (error) {
+    throw new Error('変換エンジンを読み込めませんでした。ネット接続を確認して再試行してください。', { cause: error });
+  }
+
+  const logs = [];
+  engine.setLogger(({ message }) => {
+    if (logs.length >= 20) logs.shift();
+    logs.push(message);
+  });
+  const { files, overlay } = options;
+  engine.FS.mkdir('/clips');
+  // Read from the original blobs as FFmpeg requests data, without copying the inputs into MEMFS.
+  engine.FS.mount(engine.FS.filesystems.WORKERFS, {
+    blobs: files.map((file, index) => ({ name: `clip-${index}`, data: file })),
+  }, '/clips');
+
+  const clips = files.map((file, index) => {
+    progress(0.07 + 0.08 * index / files.length, `素材を確認中 (${index + 1}/${files.length})`);
+    return probeClip(engine, `/clips/clip-${index}`, file.name);
+  });
+  if (overlay) engine.FS.writeFile(OVERLAY_PATH, new Uint8Array(await overlay.arrayBuffer()));
+
+  const command = makeCommand(clips, options);
+  let lastProgress = 0.15;
+  progress(lastProgress, '動画を書き出し中');
+  engine.setProgress(({ time }) => {
+    const fraction = Math.max(0, Math.min(1, time / 1_000_000 * FRAME_RATE / command.totalFrames));
+    const current = 0.15 + 0.82 * fraction;
+    if (current > lastProgress + 0.005) {
+      lastProgress = current;
+      progress(current, '動画を書き出し中');
+    }
+  });
+
+  logs.length = 0;
+  engine.exec(...command.args);
+  if (engine.ret !== 0) throw new Error('動画を書き出せませんでした。素材や出力解像度を変更して再試行してください。', { cause: logs.join('\n') });
+
+  progress(0.98, 'MP4を作成中');
+  const bytes = engine.FS.readFile(OUTPUT_PATH);
+  if (!bytes.length) throw new Error('作成したMP4が空です。素材を確認してください。');
+  progress(1, '書き出し完了');
+  self.postMessage({ type: 'done', bytes }, [bytes.buffer]);
+}
+
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
+  self.addEventListener('message', ({ data }) => {
+    void renderInWorker(data).catch((error) => {
+      self.postMessage({ type: 'error', message: error.message, detail: String(error.cause ?? '') });
+    });
+  }, { once: true });
+}
