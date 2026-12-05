@@ -1,6 +1,6 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=12';
+import { exportVideo } from './media-export.mjs?v=13';
 import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=5';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
 import { setupUpdateCheck } from './update.mjs';
@@ -823,13 +823,14 @@ exportButton.addEventListener('click', async () => {
     });
     const youtubeMetadata = createYouTubeMetadata(title);
     const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
-    const { frameRate: fps, videoBitrate, method } = videoInfo ?? {};
+    const { frameRate: fps, videoBitrate, method, threads } = videoInfo ?? {};
+    const cpuLabel = threads > 1 ? `CPU互換（${threads}スレッド）` : 'CPU互換';
     const summary = [
       filename,
       formatSize(blob.size),
       Number.isFinite(fps) && fps > 0 ? `${output.resolution}p・${fps} fps` : '',
       Number.isFinite(videoBitrate) && videoBitrate > 0 ? `映像 ${(videoBitrate / 1_000_000).toFixed(1)} Mbps` : '',
-      method === 'hardware' ? 'GPU優先' : method === 'compatible' ? 'CPU互換' : '',
+      method === 'hardware' ? 'GPU優先' : method === 'compatible' ? cpuLabel : '',
     ].filter(Boolean).join(' · ');
     result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata, summary };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {

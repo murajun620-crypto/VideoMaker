@@ -1,11 +1,13 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
+import { openExportWorker } from './export-worker.mjs';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
 } from './export-timeline.mjs?v=5';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
+const PARALLEL_CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
 const OVERLAY_PATH = '/title.png';
 const PROBE_PATH = '/probe.json';
@@ -131,9 +133,10 @@ export async function exportVideo({
     : null;
   if (signal?.aborted) throw abortError(signal);
 
-  const worker = new Worker(new URL(import.meta.url), { type: 'module', name: 'videomaker-export' });
+  const worker = await openExportWorker(new URL(import.meta.url), signal);
   let cancel;
   try {
+    if (signal?.aborted) throw abortError(signal);
     const { blob, videoInfo } = await new Promise((resolve, reject) => {
       cancel = () => reject(abortError(signal));
       signal?.addEventListener('abort', cancel, { once: true });
@@ -210,22 +213,30 @@ function parseFrameRate(value) {
 }
 
 function makeCommand(clips, {
-  width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE,
+  width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE, threads = 1,
 }) {
   const samplesPerFrame = SAMPLE_RATE / frameRate;
   const targetBitrate = getVideoBitrate(height, frameRate, qualityProfile);
   const bitrate = String(targetBitrate);
   const fixedBitrate = usesFixedVideoBitrate(height, frameRate, qualityProfile);
+  const parallel = threads > 1;
   // Use a short, initially full VBV so short exports also stay near the target.
   const rateControl = fixedBitrate
-    ? ['-b:v', bitrate, '-minrate', bitrate, '-maxrate', bitrate, '-bufsize', String(targetBitrate / 4),
-      '-x264-params', 'filler=1:vbv-init=1']
+    ? ['-b:v', bitrate, '-minrate', bitrate, '-maxrate', bitrate, '-bufsize', String(targetBitrate / 4)]
     : ['-b:v', bitrate];
+  const x264Params = fixedBitrate ? ['filler=1', 'vbv-init=1'] : [];
+  // Parallel lookahead in the pinned x264 Wasm build can trap in a worker callback.
+  if (parallel) x264Params.push('lookahead-threads=1');
+  if (x264Params.length) rateControl.push('-x264-params', x264Params.join(':'));
   const seconds = (frames) => (frames / frameRate).toFixed(6);
   const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const useFade = overlaps.some((frames) => frames > 0);
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
-  const inputs = clips.flatMap(({ path }) => ['-i', path]);
+  // The graph can hold all its decoders open. Reserve the parallel work for x264.
+  const inputThreads = parallel ? ['-threads:v', '1'] : [];
+  const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
+  const filterThreads = parallel ? ['-filter_complex_threads', '1'] : [];
+  const encoderThreads = parallel ? ['-threads:v', String(threads)] : [];
   const filters = [];
   const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
 
@@ -270,6 +281,7 @@ function makeCommand(clips, {
     const duration = (end - start).toFixed(6);
     const ramp = fade.toFixed(6);
     const fadeOutStart = (end - start - fade).toFixed(6);
+    if (parallel) inputs.push('-threads:v', '1');
     inputs.push('-framerate', String(frameRate), '-i', OVERLAY_PATH);
     // Keep the transparent graphic as a separate, finite stream on the video timeline.
     filters.push(
@@ -284,9 +296,9 @@ function makeCommand(clips, {
   return {
     totalFrames,
     args: [
-      '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
+      '-hide_banner', '-loglevel', 'error', ...inputs, ...filterThreads, '-filter_complex', filters.join(';'),
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
-      '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast',
+      '-r', String(frameRate), '-c:v', 'libx264', ...encoderThreads, '-preset', 'veryfast',
       ...rateControl,
       '-profile:v', 'high', '-bf', '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
@@ -323,23 +335,103 @@ function mountFfmpegOutput(fs, output) {
   };
 }
 
+function getParallelThreadCount() {
+  if (!self.crossOriginIsolated || typeof SharedArrayBuffer !== 'function') return 1;
+  const cores = navigator.hardwareConcurrency;
+  return cores >= 2 ? Math.min(4, Math.max(2, cores - 1)) : 1;
+}
+
+async function loadParallelFfmpeg() {
+  const [module, workerResponse] = await Promise.all([
+    import(PARALLEL_CORE_URL),
+    fetch(new URL('ffmpeg-core.worker.js', PARALLEL_CORE_URL), { signal: AbortSignal.timeout(30_000) }),
+  ]);
+  if (!workerResponse.ok) throw new Error(`FFmpeg thread loader returned ${workerResponse.status}.`);
+  const workerURL = URL.createObjectURL(new Blob([await workerResponse.text()], { type: 'text/javascript' }));
+  const wasmURL = new URL('ffmpeg-core.wasm', PARALLEL_CORE_URL).href;
+  // The pinned FFmpeg bootstrap uses this fragment to resolve WASM and same-origin pthread scripts.
+  const config = { mainScriptUrlOrBlob: `${PARALLEL_CORE_URL}#${btoa(JSON.stringify({ wasmURL, workerURL }))}` };
+  const dispose = () => {
+    try {
+      const pool = config.PThread;
+      if (pool) {
+        // Emscripten's error callback rethrows child errors. Discard any queued errors from this pool.
+        for (const worker of [...pool.runningWorkers, ...pool.unusedWorkers]) {
+          worker.onerror = (event) => event.preventDefault();
+        }
+        pool.terminateAllThreads();
+      }
+    } finally {
+      URL.revokeObjectURL(workerURL);
+    }
+  };
+
+  let timeout;
+  let threadError;
+  try {
+    const startupFailure = new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('FFmpeg parallel startup timed out.')), 45_000);
+      threadError = (event) => {
+        event.preventDefault();
+        reject(event.error ?? new Error(event.message || 'An FFmpeg parallel worker failed to start.'));
+      };
+      self.addEventListener('error', threadError);
+    });
+    const engine = await Promise.race([module.default(config), startupFailure]);
+    return { engine, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    self.removeEventListener('error', threadError);
+  }
+}
+
 async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   progress(0.01, fallbackMessage || '互換方式の変換エンジンを読み込み中');
-  let engine;
-  try {
-    const { default: createEngine } = await import(CORE_URL);
-    const wasmURL = new URL('ffmpeg-core.wasm', CORE_URL).href;
-    engine = await createEngine({ locateFile: () => wasmURL });
-  } catch (error) {
-    throw new Error('変換エンジンを読み込めませんでした。ネット接続を確認して再試行してください。', { cause: error });
+  const parallelThreads = getParallelThreadCount();
+  const overlayBytes = options.overlay ? new Uint8Array(await options.overlay.arrayBuffer()) : null;
+  let parallelError;
+  if (parallelThreads > 1) {
+    progress(0.02, 'CPU並列処理の変換エンジンを読み込み中');
+    let parallel;
+    try {
+      parallel = await loadParallelFfmpeg();
+      return renderWithFfmpegEngine(parallel.engine, options, onVideoInfo, parallelThreads, overlayBytes);
+    } catch (error) {
+      parallelError = error;
+    } finally {
+      parallel?.dispose();
+    }
+    progress(0.03, 'CPU並列処理を利用できないため、通常の互換方式に切り替えます');
   }
 
+  try {
+    let engine;
+    try {
+      const { default: createEngine } = await import(CORE_URL);
+      const wasmURL = new URL('ffmpeg-core.wasm', CORE_URL).href;
+      engine = await createEngine({ locateFile: () => wasmURL });
+    } catch (error) {
+      throw new Error('変換エンジンを読み込めませんでした。ネット接続を確認して再試行してください。', { cause: error });
+    }
+    return renderWithFfmpegEngine(engine, options, onVideoInfo, 1, overlayBytes);
+  } catch (error) {
+    if (!parallelError) throw error;
+    const failures = [parallelError, error];
+    const detail = failures.map((failure) => [String(failure), failure?.cause].filter(Boolean).join('\n')).join('\n');
+    throw new Error(error.message, { cause: new AggregateError(failures, detail) });
+  }
+}
+
+function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBytes) {
   const logs = [];
   engine.setLogger(({ message }) => {
     if (logs.length >= 20) logs.shift();
     logs.push(message);
   });
-  const { files, overlay, frameRate: requestedFrameRate } = options;
+  const { files, frameRate: requestedFrameRate } = options;
   engine.FS.mkdir('/clips');
   // Read from the original blobs as FFmpeg requests data, without copying the inputs into MEMFS.
   engine.FS.mount(engine.FS.filesystems.WORKERFS, {
@@ -350,15 +442,16 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
     progress(0.07 + 0.08 * index / files.length, `素材を確認中 (${index + 1}/${files.length})`);
     return probeClip(engine, `/clips/clip-${index}`, file.name);
   });
-  if (overlay) engine.FS.writeFile(OVERLAY_PATH, new Uint8Array(await overlay.arrayBuffer()));
+  if (overlayBytes) engine.FS.writeFile(OVERLAY_PATH, overlayBytes);
 
   const frameRate = requestedFrameRate === 'auto'
     ? chooseExportFrameRate(sourceClips.map((clip) => clip.sourceRate))
     : requestedFrameRate;
   // Each clip's video and audio use an identical frame-derived duration.
   const clips = sourceClips.map((clip) => ({ ...clip, frames: Math.max(1, Math.round(clip.duration * frameRate)) }));
-  const command = makeCommand(clips, { ...options, frameRate });
-  const encodingStage = `互換方式で書き出し中（${frameRate} fps）`;
+  const command = makeCommand(clips, { ...options, frameRate, threads });
+  const threadLabel = threads > 1 ? `・CPU並列 ${threads}スレッド` : '';
+  const encodingStage = `互換方式で書き出し中（${frameRate} fps${threadLabel}）`;
   let lastProgress = 0.15;
   progress(lastProgress, encodingStage);
   engine.setProgress(({ time }) => {
@@ -389,7 +482,7 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   } catch {
     // The completed file is usable even when FFprobe can't report the average rate.
   }
-  onVideoInfo({ videoBitrate, frameRate, method: 'compatible' });
+  onVideoInfo({ videoBitrate, frameRate, method: 'compatible', threads });
   return output.toBlob();
 }
 
