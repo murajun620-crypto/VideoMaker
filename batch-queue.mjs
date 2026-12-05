@@ -154,7 +154,13 @@ export class BatchQueue {
       if (!job.blob && !job.receipt) {
         this.#beginStage(job, 'rendering', 'MP4を書き出し中');
         signal.throwIfAborted();
-        const blob = await this.#renderVideo(job.input, { signal, onProgress: progressFor('rendering') });
+        job.routeNote = '';
+        const onRouteNote = (note) => {
+          if (!current() || signal.aborted || !note || note === job.routeNote) return;
+          job.routeNote = note;
+          this.#notify();
+        };
+        const blob = await this.#renderVideo(job.input, { signal, onProgress: progressFor('rendering'), onRouteNote });
         if (!(blob instanceof Blob) || !blob.size) throw new Error('書き出したMP4が空です。');
         job.blob = blob;
       }

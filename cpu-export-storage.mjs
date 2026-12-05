@@ -4,9 +4,10 @@ const PREFIX = 'matchcut-cpu-export-';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COPY_CHUNK = 8 * 1024 * 1024;
 
-function directoryName(exportId) {
+function directoryName(exportId, purpose) {
   if (typeof exportId !== 'string' || !UUID.test(exportId)) throw new TypeError('Invalid export ID.');
-  return `${PREFIX}${exportId.toLowerCase()}`;
+  if (purpose && purpose !== 'video' && purpose !== 'audio') throw new TypeError('Invalid storage purpose.');
+  return `${PREFIX}${exportId.toLowerCase()}${purpose ? '-' + purpose : ''}`;
 }
 
 function quotaError(error) {
@@ -190,12 +191,12 @@ function createDiskStorage(root, directory, name, release) {
   };
 }
 
-export async function createCpuExportStorage(exportId) {
-  let name = exportId === undefined ? undefined : directoryName(exportId);
+export async function createCpuExportStorage(exportId, purpose) {
+  let name = exportId === undefined ? undefined : directoryName(exportId, purpose);
   if (typeof globalThis.FileSystemFileHandle?.prototype.createSyncAccessHandle !== 'function') return createMemoryStorage();
   const root = await storageRoot();
   if (!root) return createMemoryStorage();
-  name ??= directoryName(globalThis.crypto.randomUUID());
+  name ??= directoryName(globalThis.crypto.randomUUID(), purpose);
   const release = await holdLock(name);
   let directory;
   try {
@@ -217,8 +218,8 @@ export async function createCpuExportStorage(exportId) {
   }
 }
 
-export async function cleanupCpuExportStorage(exportId) {
-  const name = directoryName(exportId);
+export async function cleanupCpuExportStorage(exportId, purpose) {
+  const name = directoryName(exportId, purpose);
   const root = await storageRoot();
   if (!root) return;
   const release = await holdLock(name);

@@ -95,29 +95,66 @@ class ClipAudioReader {
   }
 }
 
-export async function prepareHardwareAudio(media, clips) {
-  const audibleClips = clips.filter(({ audioTrack }) => audioTrack);
-  if (!audibleClips.length) return null;
-
-  for (const { audioTrack } of audibleClips) {
+async function nativeAacBitrate(media, clips) {
+  for (const [index, { audioTrack, label = `素材 ${index + 1}/${clips.length}` }] of clips.entries()) {
+    if (!audioTrack) continue;
     const [sampleRate, channels, decodable] = await Promise.all([
       audioTrack.getSampleRate(),
       audioTrack.getNumberOfChannels(),
       audioTrack.canDecode(),
-    ]);
-    if (!decodable || sampleRate !== SAMPLE_RATE || (channels !== 1 && channels !== CHANNELS)) {
-      throw new Error('高速書き出しに対応していない音声形式です。');
+    ]).catch((cause) => { throw new Error(`${label}の音声情報を確認できません。`, { cause }); });
+    if (!decodable) throw new Error(`${label}の音声はブラウザーの音声デコーダーに対応していません。`);
+    const unsupported = [];
+    if (sampleRate !== SAMPLE_RATE) unsupported.push(`${sampleRate / 1000} kHz`);
+    if (channels !== 1 && channels !== CHANNELS) unsupported.push(`${channels}チャンネル`);
+    if (unsupported.length) {
+      throw new Error(`${label}の音声（${unsupported.join('・')}）を変換します。`);
     }
   }
 
-  let bitrate;
   for (const candidate of AAC_BITRATES) {
     if (await media.canEncodeAudio('aac', { numberOfChannels: CHANNELS, sampleRate: SAMPLE_RATE, bitrate: candidate })) {
-      bitrate = candidate;
-      break;
+      return candidate;
     }
   }
-  if (!bitrate) throw new Error('ブラウザの高速変換では AAC 音声を書き出せません。');
+  throw new Error('このブラウザーのAACエンコーダーは書き出し設定に対応していません。');
+}
+
+export async function prepareHardwareAudio(media, clips, cpuOptions) {
+  if (!clips.some(({ audioTrack }) => audioTrack)) return null;
+
+  let bitrate;
+  try {
+    bitrate = await nativeAacBitrate(media, clips);
+  } catch (nativeError) {
+    if (!cpuOptions) throw nativeError;
+    const note = nativeError.message.replace(/。$/, '');
+    const routeNote = `音声CPU（${note}）`;
+    const onProgress = (fraction, stage) => cpuOptions.onProgress(fraction, stage, routeNote);
+    const routeError = (cause) => {
+      const detail = cause?.routeReason || (cause?.name === 'QuotaExceededError' ? cause.message : note);
+      const routeReason = `音声だけの互換変換に失敗しました（${detail.replace(/。$/, '')}）。`;
+      return Object.assign(new Error(routeReason, { cause }), { routeReason });
+    };
+    onProgress(0, '音声を互換方式で準備中');
+    try {
+      const { prepareCpuAudio } = await import('./hybrid-audio.mjs');
+      const audio = await prepareCpuAudio(media, { ...cpuOptions, clips, onProgress });
+      return {
+        ...audio,
+        routeNote,
+        async write() {
+          try {
+            await audio.write();
+          } catch (cause) {
+            throw routeError(cause);
+          }
+        },
+      };
+    } catch (cause) {
+      throw routeError(cause);
+    }
+  }
 
   const source = new media.AudioSampleSource({ codec: 'aac', bitrate });
   return {

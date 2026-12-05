@@ -1,4 +1,4 @@
-import { BatchQueue } from './batch-queue.mjs?v=2';
+import { BatchQueue } from './batch-queue.mjs?v=3';
 import { createYouTubeMetadata } from './match-details.mjs?v=4';
 
 const statusLabels = {
@@ -83,12 +83,14 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     ].filter(Boolean).join(' · ');
     const status = document.createElement('span');
     status.className = 'batch-status';
+    const route = document.createElement('span');
+    route.hidden = true;
     const download = document.createElement('span');
     download.hidden = true;
     const progress = document.createElement('progress');
     progress.max = 1;
     progress.setAttribute('aria-label', `${youtube.title} の進捗`);
-    info.append(title, detail, status, progress, download);
+    info.append(title, detail, status, route, progress, download);
     const actions = document.createElement('div');
     actions.className = 'result-actions';
     const resume = button('再試行', () => retry(job));
@@ -106,7 +108,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     actions.append(resume, save, studio, remove);
     row.append(info, actions);
     list.append(row);
-    return { row, status, progress, download, resume, save, remove, studio };
+    return { row, status, route, progress, download, resume, save, remove, studio };
   }
 
   function refreshControls() {
@@ -129,6 +131,8 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     for (const job of jobs) {
       if (!rows.has(job.id)) rows.set(job.id, createRow(job));
       const ui = rows.get(job.id);
+      ui.route.hidden = !job.routeNote;
+      if (job.routeNote && ui.route.textContent !== job.routeNote) ui.route.textContent = job.routeNote;
       const active = job.status === 'rendering' || job.status === 'uploading';
       ui.progress.hidden = !active;
       ui.progress.value = job.progress || 0;

@@ -26,6 +26,24 @@ function watchAbort(signal) {
 
 const mp4 = () => new Blob(['video'], { type: 'video/mp4' });
 
+test('keeps the encoder route on the matching job after saving and upload', async () => {
+  const queue = new BatchQueue({
+    renderVideo: async ({ title }, { onRouteNote }) => {
+      onRouteNote(`素材 ${title.title} の映像をCPUで準備`);
+      return mp4();
+    },
+    saveVideo: async () => ({ filename: 'match.mp4' }),
+    uploadVideo: async ({ title }) => ({ id: title.title }),
+  });
+  const first = queue.add(input('one'));
+  const second = queue.add(input('two'));
+  await queue.start();
+  assert.equal(first.status, 'completed');
+  assert.equal(second.status, 'completed');
+  assert.equal(first.routeNote, '素材 one の映像をCPUで準備');
+  assert.equal(second.routeNote, '素材 two の映像をCPUで準備');
+});
+
 test('starts only explicitly, snapshots input, and serializes jobs in insertion order', async () => {
   const started = deferred();
   const release = deferred();

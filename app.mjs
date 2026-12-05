@@ -1,11 +1,11 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=18';
+import { exportVideo } from './media-export.mjs?v=19';
 import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=5';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=4';
+import { setupBatchPanel } from './batch-ui.mjs?v=5';
 import {
   addVideoToPlaylist, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -678,6 +678,7 @@ saveProjectButton.addEventListener('click', () => {
 });
 
 function restoreProject(project) {
+  showExportRoute();
   if (result) URL.revokeObjectURL(result.url);
   result = null;
   uploadDraft = null;
@@ -789,6 +790,10 @@ function setResultButtons(visible) {
   for (const id of ['download-mp4', 'play-result', 'upload-youtube']) byId(id).hidden = !visible;
 }
 
+function showExportRoute(note = '') {
+  setNotice('export-route', note);
+}
+
 exportButton.addEventListener('click', async () => {
   const selection = selectedClips();
   if (editorBusy() || !selection.length || selection.some((clip) => !clip.file)) return;
@@ -809,13 +814,18 @@ exportButton.addEventListener('click', async () => {
   byId('export-progress-row').hidden = false;
   showProgress('export', 0);
   setNotice('export-message', '書き出しを準備中…');
+  showExportRoute();
   revealPanel('export-panel');
   try {
     const blob = await exportVideo({
       clips: selection, ...title,
       ...output,
       signal: exportController.signal,
-      onVideoInfo: (info) => { videoInfo = info; },
+      onVideoInfo: (info) => {
+        videoInfo = info;
+        showExportRoute(info.routeNote);
+      },
+      onRouteNote: showExportRoute,
       onProgress: ({ progress, stage }) => {
         showProgress('export', progress);
         setNotice('export-message', stage);
@@ -861,8 +871,14 @@ batchPanel = setupBatchPanel({
     output: getOutputSettings(),
   }),
   configureYoutube: openQueueYoutubeDialog,
-  renderVideo: ({ clips, title, output }, { signal, onProgress }) =>
-    exportVideo({ clips, ...title, ...output, signal, onProgress }),
+  renderVideo: ({ clips, title, output }, { signal, onProgress, onRouteNote }) =>
+    exportVideo({
+      clips, ...title, ...output, signal, onProgress, onRouteNote,
+      onVideoInfo: (info) => {
+        const method = info.method === 'hardware' ? 'GPU優先' : 'CPU互換';
+        onRouteNote(info.routeNote || `${method}で書き出し完了`);
+      },
+    }),
   uploadVideo: ({ youtube }, context) => uploadQueueVideo({ ...context, settings: youtube }),
   onBusyChange: updateEditorControls,
 });

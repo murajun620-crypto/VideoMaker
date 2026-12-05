@@ -3,7 +3,7 @@ import { Mp4OutputFile } from './mp4-output.mjs';
 import { openExportWorker } from './export-worker.mjs?v=2';
 import { planCpuExportUnits } from './cpu-export-plan.mjs';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
-import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-storage.mjs';
+import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-storage.mjs?v=2';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
@@ -122,6 +122,7 @@ export async function exportVideo({
   signal,
   onProgress = () => {},
   onVideoInfo,
+  onRouteNote,
 }) {
   if (signal?.aborted) throw abortError(signal);
   if (!clips?.length) throw new Error('書き出す動画を選択してください。');
@@ -150,6 +151,7 @@ export async function exportVideo({
       });
       worker.addEventListener('messageerror', () => reject(new Error('書き出し結果を受け取れませんでした。')));
       worker.addEventListener('message', ({ data }) => {
+        if (data.type === 'route') onRouteNote?.(data.note);
         if (data.type === 'progress') onProgress({ progress: Math.min(0.99, data.progress), stage: data.stage });
         if (data.type === 'done') {
           if (data.blob instanceof Blob && data.blob.size) resolve(data);
@@ -168,7 +170,11 @@ export async function exportVideo({
   } finally {
     signal?.removeEventListener('abort', cancel);
     worker.terminate();
-    if (exportId) void cleanupCpuExportStorage(exportId).catch(console.warn);
+    if (exportId) {
+      for (const purpose of [undefined, 'video', 'audio']) {
+        void cleanupCpuExportStorage(exportId, purpose).catch(console.warn);
+      }
+    }
   }
 }
 
@@ -221,6 +227,16 @@ function parseFrameRate(value) {
   return Number.isFinite(rate) && rate > 0 ? rate : 0;
 }
 
+function scaleVideoFilter(width, height, qualityProfile, hdr) {
+  const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
+  const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'${scaleFlags}`;
+  // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
+  const color = hdr
+    ? ',zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius,zscale=transfer=bt709:matrix=bt709:range=limited'
+    : ':out_color_matrix=bt709:out_range=tv';
+  return `${scale}${color}`;
+}
+
 function makeCommand(clips, {
   width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE, threads = 1,
 }, unit) {
@@ -243,28 +259,26 @@ function makeCommand(clips, {
     : planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const { slots, overlaps, totalFrames } = partTimeline;
   const useFade = overlaps.some((frames) => frames > 0);
-  const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
+  const hasHdr = clips.some(({ hdr }) => hdr);
+  const useAlphaFade = Boolean(unit) && useFade && !hasHdr;
+  // Keep the segment body in 4:2:0 and add alpha only to the incoming overlap.
+  const workingFormat = useFade && !useAlphaFade ? 'yuv444p' : 'yuv420p';
   // The graph can hold all its decoders open, so keep each decoder single-threaded.
   const inputThreads = parallel ? ['-threads:v', '1', '-thread_queue_size', '0'] : [];
   const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
   // Use slice threading for HDR and for the bounded dissolve graph of a single export unit.
-  const filterThreadCount = threads >= 8 && (unit?.overlap || clips.some(({ hdr }) => hdr)) ? 4 : 1;
+  const filterThreadCount = threads >= 8 && (unit?.overlap || hasHdr) ? 4 : 1;
   const filterThreads = parallel ? ['-filter_complex_threads', String(filterThreadCount)] : [];
   const encoderThreads = parallel ? ['-threads:v', String(threads)] : [];
   const filters = [];
-  const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
 
   clips.forEach((clip, index) => {
     const startFrame = clip.startFrame ?? 0;
     const endFrame = clip.endFrame ?? clip.frames;
-    const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'${scaleFlags}`;
-    // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
-    const color = clip.hdr
-      ? ',zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=mobius,zscale=transfer=bt709:matrix=bt709:range=limited'
-      : ':out_color_matrix=bt709:out_range=tv';
     filters.push(
       `[${index}:${clip.videoIndex}]setpts=PTS-STARTPTS,fps=${frameRate}:start_time=0:eof_action=pass,`
-      + `${scale}${color},format=${workingFormat},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`
+      + `${scaleVideoFilter(width, height, qualityProfile, clip.hdr)},format=${workingFormat},setsar=1,`
+      + `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`
       + `tpad=stop_mode=clone:stop_duration=0.2,trim=start_frame=${startFrame}:end_frame=${endFrame},settb=1/${frameRate},setpts=N[v${index}]`,
     );
 
@@ -283,7 +297,13 @@ function makeCommand(clips, {
     const mergedAudio = `[aj${next}]`;
     if (overlap > 0) {
       const offset = unit ? totalFrames - overlap : slots[next].startFrame;
-      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(offset)}${mergedVideo}`);
+      if (useAlphaFade) {
+        const delayedVideo = `[delayed${next}]`;
+        filters.push(`[v${next}]format=yuva420p,fade=t=in:s=0:n=${overlap}:alpha=1,setpts=PTS+${offset}${delayedVideo}`);
+        filters.push(`${video}${delayedVideo}overlay=format=yuv420:eof_action=pass:repeatlast=0${mergedVideo}`);
+      } else {
+        filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(offset)}${mergedVideo}`);
+      }
       filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * samplesPerFrame}:c1=qsin:c2=qsin${mergedAudio}`);
     } else {
       filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${frameRate}${mergedVideo}`);
@@ -415,6 +435,12 @@ async function loadParallelFfmpeg() {
   }
 }
 
+async function loadSingleFfmpeg() {
+  const { default: createEngine } = await import(CORE_URL);
+  const wasmURL = new URL('ffmpeg-core.wasm', CORE_URL).href;
+  return createEngine({ locateFile: () => wasmURL });
+}
+
 async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   progress(0.01, fallbackMessage || '互換方式の変換エンジンを読み込み中');
   const parallelThreads = getParallelThreadCount();
@@ -443,9 +469,7 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   try {
     let engine;
     try {
-      const { default: createEngine } = await import(CORE_URL);
-      const wasmURL = new URL('ffmpeg-core.wasm', CORE_URL).href;
-      engine = await createEngine({ locateFile: () => wasmURL });
+      engine = await loadSingleFfmpeg();
     } catch (error) {
       throw new Error('変換エンジンを読み込めませんでした。ネット接続を確認して再試行してください。', { cause: error });
     }
@@ -610,6 +634,74 @@ async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
   }
 }
 
+// Keep the original files for audio. Only video tracks needing CPU color conversion
+// or an unavailable decoder get a high-quality, browser-readable intermediate.
+function createVideoPreparer(options, onProgress) {
+  let core;
+  let storage;
+  let threads = getParallelThreadCount();
+  const releaseCore = () => {
+    core?.dispose?.();
+    core = undefined;
+  };
+  return {
+    async prepareVideoClip({ file, index, frameRate, frames, width, height, hdr, last }) {
+      if (!core) {
+        if (threads > 1) {
+          try { core = await loadParallelFfmpeg(); }
+          catch { threads = 1; }
+        }
+        core ??= { engine: await loadSingleFfmpeg() };
+        core.engine.FS.mkdir('/source');
+      }
+      storage ??= await createCpuExportStorage(options.exportId, 'video');
+      const { engine } = core;
+      const { FS: fs } = engine;
+      const logs = [];
+      engine.setLogger(({ message }) => {
+        if (logs.length >= 10) logs.shift();
+        logs.push(message);
+      });
+      const output = await storage.createFile(`input-${index}.mp4`);
+      fs.mount(fs.filesystems.WORKERFS, { blobs: [{ name: 'input', data: file }] }, '/source');
+      try {
+        mountFfmpegOutput(fs, output);
+        const source = probeClip(engine, '/source/input', file.name);
+        const filter = [
+          'setpts=PTS-STARTPTS', `fps=${frameRate}:start_time=0:eof_action=pass`,
+          scaleVideoFilter(width, height, options.qualityProfile, source.hdr || hdr),
+          'format=yuv420p', 'setsar=1', `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
+          'tpad=stop_mode=clone:stop=-1',
+        ].join(',');
+        const stage = `GPU用に素材 ${index + 1}/${options.files.length} の映像をCPUで準備中`;
+        reportFfmpegProgress(engine, frameRate, frames, stage, {
+          base: 0.11 + 0.02 * index / options.files.length, span: 0.02 / options.files.length, onProgress,
+        });
+        runFfmpeg(engine, [
+          '-hide_banner', '-loglevel', 'error', '-threads:v', '1', '-i', '/source/input',
+          '-map', `0:${source.videoIndex}`, '-an', '-map_metadata', '-1', '-map_chapters', '-1',
+          '-filter_threads', String(threads >= 8 ? 4 : 1), '-vf', filter, '-frames:v', String(frames),
+          '-c:v', 'libx264', '-threads:v', String(threads), '-preset', 'ultrafast', '-crf', '12',
+          '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-bf', '0', '-g', String(frameRate),
+          '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
+          '-color_range', 'tv', '-video_track_timescale', String(CPU_SEGMENT_TIMESCALE), OUTPUT_PATH,
+        ], logs, 'GPU用の中間映像を作成できませんでした。');
+        if (!output.size) throw new Error('GPU用の中間映像が空です。');
+        return await output.finish();
+      } finally {
+        output.close();
+        fs.unmount('/source');
+        if (fs.analyzePath(OUTPUT_PATH).exists) fs.unlink(OUTPUT_PATH);
+        if (last) releaseCore();
+      }
+    },
+    async dispose() {
+      releaseCore();
+      await storage?.dispose();
+    },
+  };
+}
+
 async function renderInWorker(options) {
   let frameRate = options.frameRate ?? 'auto';
   const { qualityProfile = DEFAULT_QUALITY_PROFILE } = options;
@@ -619,29 +711,46 @@ async function renderInWorker(options) {
   let videoInfo;
   let fallbackMessage;
   const onVideoInfo = (info) => { videoInfo = info; };
+  const showRoute = (note) => self.postMessage({ type: 'route', note });
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
+    let hardwareFraction = 0;
+    const onHardwareProgress = (fraction, stage, routeNote) => {
+      if (routeNote) showRoute(routeNote);
+      hardwareFraction = Math.max(hardwareFraction, fraction);
+      progress(0.04 + 0.93 * hardwareFraction, stage);
+    };
+    const preparer = createVideoPreparer(options, onHardwareProgress);
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=9');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=10');
       blob = await renderHardwareVideo({
         ...options,
         frameRate,
         qualityProfile,
+        prepareVideoClip: preparer.prepareVideoClip,
         onVideoInfo,
         onFrameRate: (selectedFrameRate) => { frameRate = selectedFrameRate; },
-        onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
+        onProgress: onHardwareProgress,
       });
       if (!blob.size) throw new Error('書き出したMP4が空です。');
     } catch (error) {
       blob = undefined;
-      fallbackMessage = error?.code === 'GPU_FIXED_BITRATE_UNAVAILABLE'
-        ? 'GPUで16 Mbpsを維持できなかったため、CPU互換で書き出します'
-        : 'GPUでの書き出しが続けられないため、CPU互換に切り替えます';
+      const reason = error?.routeReason || (error?.code === 'GPU_FIXED_BITRATE_UNAVAILABLE'
+        ? 'GPUで16 Mbpsを維持できませんでした' : error?.message || 'GPU処理を開始できませんでした');
+      fallbackMessage = `CPU互換に切り替えました · ${reason}`;
+    } finally {
+      await preparer.dispose();
     }
+  } else if (options.encodingMode !== 'compatible') {
+    fallbackMessage = 'CPU互換に切り替えました · このブラウザではGPU用の映像処理APIを利用できません';
   }
 
-  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo, fallbackMessage);
+  if (!blob) {
+    if (fallbackMessage) showRoute(fallbackMessage);
+    blob = await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo, fallbackMessage);
+    if (fallbackMessage) videoInfo.routeNote = fallbackMessage;
+  }
   self.postMessage({ type: 'done', blob, videoInfo });
 }
 
