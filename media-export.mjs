@@ -1,4 +1,5 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
+import { Mp4OutputFile } from './mp4-output.mjs';
 import { chooseExportFrameRate, EXPORT_SAMPLE_RATE as SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs?v=2';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
@@ -134,7 +135,10 @@ export async function exportVideo({
       worker.addEventListener('messageerror', () => reject(new Error('書き出し結果を受け取れませんでした。')));
       worker.addEventListener('message', ({ data }) => {
         if (data.type === 'progress') onProgress({ progress: data.progress, stage: data.stage });
-        if (data.type === 'done') resolve(new Blob([data.bytes], { type: 'video/mp4' }));
+        if (data.type === 'done') {
+          if (data.blob instanceof Blob && data.blob.size) resolve(data.blob);
+          else reject(new Error('書き出したMP4を受け取れませんでした。'));
+        }
         if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
       });
       worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, encodingMode });
@@ -267,6 +271,34 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
   };
 }
 
+function mountFfmpegOutput(fs, output) {
+  const node = fs.create(OUTPUT_PATH);
+  const originalSetattr = node.node_ops.setattr;
+  node.node_ops = {
+    ...node.node_ops,
+    setattr(file, { size, ...attributes }) {
+      if (size !== undefined) {
+        output.truncate(size);
+        file.usedBytes = output.size;
+      }
+      originalSetattr(file, attributes);
+    },
+  };
+  // +faststart reopens this file to read and shift existing bytes before writing the metadata.
+  node.stream_ops = {
+    llseek: node.stream_ops.llseek,
+    read(_stream, buffer, offset, length, position) {
+      return output.read(position, buffer.subarray(offset, offset + length));
+    },
+    write(stream, buffer, offset, length, position) {
+      output.write(position, buffer.subarray(offset, offset + length));
+      stream.node.usedBytes = output.size;
+      stream.node.timestamp = Date.now();
+      return length;
+    },
+  };
+}
+
 async function renderWithFfmpeg(options) {
   progress(0.01, '互換方式の変換エンジンを読み込み中');
   let engine;
@@ -313,37 +345,37 @@ async function renderWithFfmpeg(options) {
   });
 
   logs.length = 0;
+  const output = new Mp4OutputFile();
+  mountFfmpegOutput(engine.FS, output);
   engine.exec(...command.args);
   if (engine.ret !== 0) throw new Error('動画を書き出せませんでした。素材や出力解像度を変更して再試行してください。', { cause: logs.join('\n') });
 
   progress(0.98, 'MP4を作成中');
-  const bytes = engine.FS.readFile(OUTPUT_PATH);
-  if (!bytes.length) throw new Error('作成したMP4が空です。素材を確認してください。');
-  return bytes;
+  if (!output.size) throw new Error('作成したMP4が空です。素材を確認してください。');
+  return output.toBlob();
 }
 
 async function renderInWorker(options) {
-  let bytes;
+  let blob;
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=4');
-      const data = await renderHardwareVideo({
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=5');
+      blob = await renderHardwareVideo({
         ...options,
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
       });
-      bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-      if (!bytes.length) throw new Error('書き出したMP4が空です。');
+      if (!blob.size) throw new Error('書き出したMP4が空です。');
     } catch {
-      bytes = undefined;
+      blob = undefined;
       progress(0, 'ハードウェア支援を利用できないため、互換方式に切り替えます');
     }
   }
 
-  bytes ??= await renderWithFfmpeg(options);
+  blob ??= await renderWithFfmpeg(options);
   progress(1, '書き出し完了');
-  self.postMessage({ type: 'done', bytes }, [bytes.buffer]);
+  self.postMessage({ type: 'done', blob });
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {

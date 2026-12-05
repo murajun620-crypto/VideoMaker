@@ -1,5 +1,6 @@
 import { prepareHardwareAudio } from './hardware-audio.mjs?v=2';
-import { chooseExportFrameRate, planExportTimeline } from './export-timeline.mjs?v=2';
+import { chooseExportFrameRate, EXPORT_SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs?v=2';
+import { Mp4OutputFile } from './mp4-output.mjs';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
 const MEDIABUNNY_URL = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/dist/bundles/mediabunny.min.mjs';
@@ -156,13 +157,20 @@ export async function renderHardwareVideo({
     if (!context) throw new Error('The hardware export canvas could not be created.');
     if (overlay) overlayImage = await createImageBitmap(overlay);
 
-    const target = new media.BufferTarget();
-    output = new media.Output({ format: new media.Mp4OutputFormat(), target });
+    const file = new Mp4OutputFile();
+    const target = new media.StreamTarget(new WritableStream({
+      write({ position, data }) { file.write(position, data); },
+    }), { chunked: true });
+    output = new media.Output({ format: new media.Mp4OutputFormat({ fastStart: 'reserve' }), target });
     const source = new media.CanvasSource(canvas, { codec: 'avc', ...encoding });
-    output.addVideoTrack(source, { frameRate });
+    output.addVideoTrack(source, { frameRate, maximumPacketCount: timeline.totalFrames });
 
     const audio = await prepareHardwareAudio(media, clips);
-    if (audio) output.addAudioTrack(audio.source);
+    if (audio) {
+      // Reserve space for short AAC packets as well as encoder priming and padding.
+      const totalSamples = timeline.totalFrames * EXPORT_SAMPLE_RATE / frameRate;
+      output.addAudioTrack(audio.source, { maximumPacketCount: Math.ceil(totalSamples / 512) + 2 });
+    }
     await output.start();
     await Promise.all([
       renderFrames({
@@ -173,8 +181,8 @@ export async function renderHardwareVideo({
 
     onProgress(0.98, 'MP4を作成中');
     await output.finalize();
-    if (!target.buffer?.byteLength) throw new Error('The hardware exporter produced an empty MP4.');
-    return target.buffer;
+    if (!file.size) throw new Error('The hardware exporter produced an empty MP4.');
+    return file.toBlob();
   } catch (error) {
     await output?.cancel().catch(() => {});
     throw error;
