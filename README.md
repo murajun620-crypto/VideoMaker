@@ -1,0 +1,2 @@
+# VideoMaker
+iPhoneの試合動画を端末内で編集し、テロップ付きのMP4に書き出すWebアプリ
