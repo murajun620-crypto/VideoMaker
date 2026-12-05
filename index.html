@@ -6,10 +6,11 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
+  <meta name="matchcut-version" content="1.0.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=3">
-  <script type="module" src="./app.mjs?v=4"></script>
+  <link rel="stylesheet" href="./styles.css?v=4">
+  <script type="module" src="./app.mjs?v=5"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -40,6 +41,20 @@
   </header>
 
   <main class="page-width workspace">
+    <div class="project-toolbar">
+      <div class="project-actions" role="group" aria-label="プロジェクト">
+        <button id="open-project" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>プロジェクトを開く</button>
+        <button id="save-project" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>プロジェクトを保存</button>
+        <input id="project-picker" type="file" accept=".json,application/json" hidden>
+      </div>
+      <div class="release-actions" role="group" aria-label="バージョン">
+        <span id="app-version" class="app-version"></span>
+        <button id="check-update" class="button button-quiet" type="button">更新確認</button>
+        <a id="open-update" class="button button-secondary" target="_blank" rel="noopener" hidden>最新版を開く</a>
+      </div>
+      <p id="project-message" class="notice project-notice" role="status" hidden></p>
+      <p id="update-message" class="notice update-notice" role="status" hidden></p>
+    </div>
     <div class="editor-grid">
       <section class="panel preview-panel" aria-labelledby="preview-heading">
         <header class="panel-heading">
@@ -97,7 +112,7 @@
         <div id="drop-zone" class="drop-zone">
           <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-files"/></svg></span>
           <div class="drop-copy">
-            <p><strong>動画やフォルダをドラッグ＆ドロップ</strong></p>
+            <p><strong id="drop-heading">動画やフォルダをドラッグ＆ドロップ</strong></p>
             <p>MOV・MP4・M4V</p>
           </div>
           <div class="drop-actions">
@@ -107,6 +122,8 @@
         </div>
         <input id="file-picker" type="file" accept="video/quicktime,video/mp4,.mov,.mp4,.m4v" multiple hidden>
         <input id="folder-picker" type="file" webkitdirectory multiple hidden>
+        <input id="relink-picker" type="file" accept="video/*,.mov,.mp4,.m4v,.webm" hidden>
+        <p id="relink-message" class="notice" hidden></p>
         <p id="import-message" class="notice" role="status" hidden></p>
         <div id="clip-list-panel" class="clip-list-panel" hidden>
           <div class="clip-list-toolbar">

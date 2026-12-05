@@ -6,6 +6,7 @@ const types = new Map([
   ['favicon.svg', 'image/svg+xml'], ['app.mjs', 'text/javascript'], ['clips.mjs', 'text/javascript'],
   ['match-details.mjs', 'text/javascript'], ['media-export.mjs', 'text/javascript'], ['youtube.mjs', 'text/javascript'],
   ['export-timeline.mjs', 'text/javascript'], ['hardware-export.mjs', 'text/javascript'], ['hardware-audio.mjs', 'text/javascript'],
+  ['project.mjs', 'text/javascript'], ['update.mjs', 'text/javascript'],
 ]);
 const port = Number(process.argv[2] || 4173);
 

@@ -1,6 +1,8 @@
-import { compareClips, getDroppedFiles, isVideoFile, readCaptureTime } from './clips.mjs';
+import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=2';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=3';
 import { exportVideo } from './media-export.mjs?v=4';
+import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs';
+import { setupUpdateCheck } from './update.mjs';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
 } from './youtube.mjs';
@@ -12,6 +14,10 @@ const titleOverlay = byId('title-overlay');
 const titleDuration = byId('title-duration');
 const matchDate = byId('match-date');
 const exportButton = byId('export-button');
+const openProjectButton = byId('open-project');
+const saveProjectButton = byId('save-project');
+const projectPicker = byId('project-picker');
+const relinkPicker = byId('relink-picker');
 const teamSelect = byId('team-select');
 const teamDialog = byId('team-dialog');
 const teamName = byId('team-name');
@@ -31,6 +37,8 @@ const teamsKey = 'matchcut-teams';
 let clips = [];
 let nextClipId = 0;
 let pendingImports = 0;
+let relinkTarget = null;
+let savedProjectSnapshot = '';
 let previewClip = null;
 let previewUrl = '';
 let previewingResult = false;
@@ -67,8 +75,28 @@ function getTitle() {
   return { title, date: matchDate.value, round, team: teamSettings.selected, opponent };
 }
 
+function getOutputSettings() {
+  return {
+    titleDuration: Number(titleDuration.value),
+    transitionDuration: Number(byId('transition').value),
+    resolution: Number(byId('resolution').value),
+  };
+}
+
+function getProjectData() {
+  return createProject({
+    title: { ...getTitle(), dateEdited: matchDateEdited },
+    output: getOutputSettings(),
+    clips,
+  });
+}
+
+function fileStem(name, fallback) {
+  return [...name].slice(0, 90).join('').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim() || fallback;
+}
+
 function syncMatchDate(clip) {
-  if (matchDateEdited) return;
+  if (matchDateEdited || (clip && !clip.file)) return;
   if ((clip?.source !== 'recorded' && clip?.source !== 'container') || !Number.isFinite(clip.timestamp)) {
     matchDate.value = '';
     return;
@@ -167,6 +195,18 @@ function selectedClips() {
   return clips.filter((clip) => clip.selected);
 }
 
+function clipName(clip) {
+  return clip.path.split('/').at(-1);
+}
+
+function editorBusy() {
+  return Boolean(exportController || pendingImports || uploadController);
+}
+
+function firstConnectedClip() {
+  return clips.find((clip) => clip.selected && clip.file) ?? clips.find((clip) => clip.file);
+}
+
 function buildIcon(name) {
   const namespace = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(namespace, 'svg');
@@ -215,6 +255,7 @@ function updatePreviewHighlight() {
 }
 
 function showPreview(clip = null, exported = null) {
+  if (!clip?.file) clip = null;
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -226,7 +267,9 @@ function showPreview(clip = null, exported = null) {
   const url = exported?.url || previewUrl;
   video.hidden = !url;
   byId('preview-placeholder').hidden = Boolean(url);
-  byId('preview-message').textContent = '動画を追加するとここに表示されます';
+  byId('preview-message').textContent = clips.some((source) => !source.file)
+    ? '素材を再指定するとここに表示されます'
+    : '動画を追加するとここに表示されます';
   const label = exported ? `書き出し動画 · ${exported.filename}` : clip?.file.name || '素材プレビュー';
   byId('preview-label').textContent = label;
   byId('preview-label').title = label;
@@ -252,18 +295,31 @@ video.addEventListener('error', () => {
 });
 
 function updateEditorControls() {
-  const selected = selectedClips().length;
+  const selection = selectedClips();
+  const selected = selection.length;
   const exporting = Boolean(exportController);
-  const importing = pendingImports > 0;
-  exportButton.disabled = exporting || importing || !selected;
+  const busy = editorBusy();
+  const missing = clips.filter((clip) => !clip.file).length;
+  const missingSelected = selection.filter((clip) => !clip.file).length;
+  exportButton.disabled = busy || !selected || Boolean(missingSelected);
+  openProjectButton.disabled = busy;
+  saveProjectButton.disabled = busy;
   byId('clip-count').textContent = `${clips.length}件`;
-  byId('selected-count').textContent = `${selected}件を書き出しに使用`;
+  byId('selected-count').textContent = missingSelected
+    ? `${selected}件を選択 · ${missingSelected}件が未接続`
+    : `${selected}件を書き出しに使用`;
+  byId('drop-heading').textContent = missing
+    ? '素材を再指定するフォルダやファイルをドロップ'
+    : '動画やフォルダをドラッグ＆ドロップ';
+  setNotice('relink-message', missing ? `素材${missing}件が未接続です。元のフォルダを選ぶか、一覧の各素材を押して再指定してください。` : '');
   byId('select-all').checked = selected > 0 && selected === clips.length;
   byId('select-all').indeterminate = selected > 0 && selected < clips.length;
-  for (const control of [...titleInputs, matchDate, ...renderOptions, teamSelect, byId('manage-teams'), byId('select-all'), byId('add-files'), byId('add-folder')]) {
+  for (const control of [...titleInputs, matchDate, ...renderOptions, teamSelect, byId('manage-teams'), byId('select-all')]) {
     control.disabled = exporting;
   }
-  for (const control of clipList.querySelectorAll('input, .clip-remove')) control.disabled = exporting;
+  for (const control of [byId('add-files'), byId('add-folder'), ...clipList.querySelectorAll('input, .clip-remove, .clip-relink')]) {
+    control.disabled = busy;
+  }
   byId('clip-list-panel').hidden = !clips.length;
   updateTitlePreview();
 }
@@ -277,6 +333,7 @@ function markEdited() {
 
 function renderClips() {
   const rows = clips.map((clip) => {
+    const filename = clipName(clip);
     const row = document.createElement('li');
     row.className = 'clip-row';
     row.dataset.clipId = String(clip.id);
@@ -286,7 +343,7 @@ function renderClips() {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = clip.selected;
-    checkbox.setAttribute('aria-label', `${clip.file.name} を書き出しに含める`);
+    checkbox.setAttribute('aria-label', `${filename} を書き出しに含める`);
     checkbox.addEventListener('change', () => {
       clip.selected = checkbox.checked;
       markEdited();
@@ -296,40 +353,46 @@ function renderClips() {
 
     const play = document.createElement('button');
     play.type = 'button';
-    play.className = 'clip-preview';
-    play.setAttribute('aria-label', `${clip.file.name} をプレビュー`);
+    play.className = clip.file ? 'clip-preview' : 'clip-preview clip-relink';
+    play.setAttribute('aria-label', `${filename} を${clip.file ? 'プレビュー' : '再指定'}`);
     play.addEventListener('click', () => {
+      if (!clip.file) {
+        relinkTarget = clip;
+        relinkPicker.click();
+        return;
+      }
       if (previewClip !== clip || previewingResult) showPreview(clip);
       void video.play().catch(() => {});
     });
     const icon = document.createElement('span');
     icon.className = 'clip-preview-icon';
-    icon.append(buildIcon('play'));
+    icon.append(buildIcon(clip.file ? 'play' : 'folder'));
     const details = document.createElement('span');
     details.className = 'clip-details';
     const name = document.createElement('span');
     name.className = 'clip-name';
-    name.textContent = clip.file.name;
-    name.title = clip.file.webkitRelativePath || clip.file.name;
+    name.textContent = filename;
+    name.title = clip.path;
     const time = document.createElement('span');
     time.className = 'clip-time';
-    time.textContent = clip.timestamp === null ? '日時不明' : `${dateFormat.format(clip.timestamp)} · ${timeSources[clip.source]}`;
+    time.textContent = !clip.file ? '未接続 · 再指定' : clip.timestamp === null
+      ? '日時不明' : `${dateFormat.format(clip.timestamp)} · ${timeSources[clip.source]}`;
     details.append(name, time);
     play.append(icon, details);
 
     const size = document.createElement('span');
     size.className = 'clip-size';
-    size.textContent = formatSize(clip.file.size);
+    size.textContent = clip.file ? formatSize(clip.file.size) : '';
 
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'icon-button clip-remove';
-    remove.setAttribute('aria-label', `${clip.file.name} を一覧から外す`);
+    remove.setAttribute('aria-label', `${filename} を一覧から外す`);
     remove.append(buildIcon('close'));
     remove.addEventListener('click', () => {
       const index = clips.indexOf(clip);
       clips.splice(index, 1);
-      if (previewClip === clip) showPreview(clips[Math.min(index, clips.length - 1)]);
+      if (previewClip === clip) showPreview(firstConnectedClip());
       markEdited();
       renderClips();
       (clipList.children[Math.min(index, clips.length - 1)]?.querySelector('.clip-remove') || byId('add-files')).focus();
@@ -342,26 +405,49 @@ function renderClips() {
   updateEditorControls();
 }
 
-async function importFiles(filesOrPromise) {
+function pickedSources(files) {
+  return Array.from(files, (file) => ({ file, path: getFilePath(file) }));
+}
+
+async function importSources(sourcesOrPromise, target = null) {
   pendingImports += 1;
   setNotice('import-message', '素材の撮影時刻を読み取っています…');
   updateEditorControls();
   try {
-    const files = (await filesOrPromise).filter(isVideoFile);
-    if (!files.length) {
+    const sources = (await sourcesOrPromise).filter(({ file }) => isVideoFile(file));
+    if (!sources.length) {
       setNotice('import-message', '動画が見つかりませんでした。MOVやMP4が入ったフォルダを選んでください。', true);
       return;
     }
-    const imported = await Promise.all(files.map(async (file) => ({
-      id: ++nextClipId, file, selected: true, ...await readCaptureTime(file),
-    })));
-    const wasEmpty = !clips.length;
-    clips.push(...imported);
-    clips.sort(compareClips);
+    const missing = clips.filter((clip) => !clip.file);
+    if (missing.length) {
+      const matches = target
+        ? [{ clip: target, candidate: sources[0] }]
+        : matchProjectClips(clips, sources).filter(({ clip }) => !clip.file);
+      if (!matches.length) {
+        setNotice('import-message', '対応する素材を特定できません。同名の素材は一覧から個別に再指定してください。', true);
+        return;
+      }
+      const attached = await Promise.all(matches.map(async ({ clip, candidate }) => ({
+        clip, file: candidate.file, path: candidate.path, ...await readCaptureTime(candidate.file),
+      })));
+      for (const { clip, file, path, timestamp, source } of attached) {
+        // A flat picker provides only the name. Keep a known directory when this name still matches.
+        if (path.includes('/') || path !== clipName(clip)) clip.path = path;
+        Object.assign(clip, { file, timestamp, source });
+      }
+      setNotice('import-message', `${attached.length}件の素材を再接続しました。`);
+    } else {
+      const imported = await Promise.all(sources.map(async ({ file, path }) => ({
+        id: ++nextClipId, file, path, selected: true, ...await readCaptureTime(file),
+      })));
+      clips.push(...imported);
+      clips.sort(compareClips);
+      setNotice('import-message', '');
+    }
     markEdited();
-    if (wasEmpty && !previewingResult) showPreview(clips[0]);
+    if (!previewClip && !previewingResult) showPreview(firstConnectedClip());
     renderClips();
-    if (pendingImports === 1) setNotice('import-message', '');
   } catch {
     setNotice('import-message', '素材を読み込めませんでした。ファイルを選び直してください。', true);
   } finally {
@@ -374,17 +460,27 @@ for (const [buttonId, pickerId] of [['add-files', 'file-picker'], ['add-folder',
   const picker = byId(pickerId);
   byId(buttonId).addEventListener('click', () => picker.click());
   picker.addEventListener('change', () => {
-    const files = Array.from(picker.files);
+    const sources = pickedSources(picker.files);
     picker.value = '';
-    if (files.length && !exportController) void importFiles(files);
+    if (sources.length && !editorBusy()) void importSources(sources);
   });
 }
+
+relinkPicker.addEventListener('change', () => {
+  const sources = pickedSources(relinkPicker.files);
+  const target = relinkTarget;
+  relinkTarget = null;
+  relinkPicker.value = '';
+  if (sources.length && target && clips.includes(target) && !target.file && !editorBusy()) {
+    void importSources(sources, target);
+  }
+});
 
 const dropZone = byId('drop-zone');
 window.addEventListener('dragover', (event) => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
-  const accepting = dropZone.contains(event.target) && !exportController;
+  const accepting = dropZone.contains(event.target) && !editorBusy();
   event.dataTransfer.dropEffect = accepting ? 'copy' : 'none';
   dropZone.classList.toggle('is-dragging', accepting);
 });
@@ -395,7 +491,7 @@ window.addEventListener('drop', (event) => {
   if (!event.dataTransfer?.types.includes('Files')) return;
   event.preventDefault();
   dropZone.classList.remove('is-dragging');
-  if (dropZone.contains(event.target) && !exportController) void importFiles(getDroppedFiles(event.dataTransfer));
+  if (dropZone.contains(event.target) && !editorBusy()) void importSources(getDroppedSources(event.dataTransfer));
 });
 
 byId('select-all').addEventListener('change', (event) => {
@@ -421,6 +517,92 @@ byId('show-title').addEventListener('change', updateTitlePreview);
 
 renderTeamSelect();
 updateTitlePreview();
+savedProjectSnapshot = JSON.stringify(getProjectData());
+
+setupUpdateCheck({
+  versionLabel: byId('app-version'),
+  checkButton: byId('check-update'),
+  notice: byId('update-message'),
+  updateLink: byId('open-update'),
+});
+
+openProjectButton.addEventListener('click', () => {
+  if (!editorBusy()) projectPicker.click();
+});
+
+saveProjectButton.addEventListener('click', () => {
+  if (editorBusy()) return;
+  try {
+    const project = getProjectData();
+    const filename = `${fileStem(project.title.title || project.title.date, 'MatchCut')}.matchcut.json`;
+    const blob = new Blob([JSON.stringify(project, null, 2), '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    savedProjectSnapshot = JSON.stringify(project);
+    setNotice('project-message', `${filename} のダウンロードを開始しました。`);
+  } catch (error) {
+    setNotice('project-message', error.message || 'プロジェクトの保存に失敗しました。', true);
+  }
+});
+
+function restoreProject(project) {
+  if (result) URL.revokeObjectURL(result.url);
+  result = null;
+  uploadDraft = null;
+  setResultButtons(false);
+  byId('export-panel').hidden = true;
+  setNotice('import-message', '');
+
+  const { title, output } = project;
+  for (const [index, value] of [title.title, title.round, title.opponent].entries()) titleInputs[index].value = value;
+  matchDate.value = title.date;
+  matchDateEdited = title.dateEdited;
+  titleDuration.value = String(output.titleDuration);
+  byId('transition').value = String(output.transitionDuration);
+  byId('resolution').value = String(output.resolution);
+  clips = project.clips.map(({ path, selected }) => ({
+    id: ++nextClipId, path, selected, file: null, timestamp: null, source: 'unknown',
+  }));
+
+  const teams = !title.team || teamSettings.teams.includes(title.team)
+    ? teamSettings.teams : [...teamSettings.teams, title.team];
+  saveTeamSettings(teams, title.team);
+  showPreview();
+  renderClips();
+  savedProjectSnapshot = JSON.stringify(getProjectData());
+}
+
+projectPicker.addEventListener('change', async () => {
+  const file = projectPicker.files[0];
+  projectPicker.value = '';
+  if (!file || editorBusy()) return;
+
+  pendingImports += 1;
+  setNotice('project-message', 'プロジェクトを読み込んでいます…');
+  updateEditorControls();
+  try {
+    const project = parseProject(await file.text());
+    if (JSON.stringify(getProjectData()) !== savedProjectSnapshot
+      && !window.confirm('現在の編集内容に未保存の変更があります。新しいプロジェクトを開きますか？')) {
+      setNotice('project-message', '');
+      return;
+    }
+    restoreProject(project);
+    setNotice('project-message', `${file.name} を開きました。`);
+  } catch (error) {
+    setNotice('project-message', error.message || 'プロジェクトを読み込めませんでした。', true);
+  } finally {
+    pendingImports -= 1;
+    updateEditorControls();
+  }
+});
+
 teamSelect.addEventListener('change', () => {
   const saved = saveTeamSettings(teamSettings.teams, teamSelect.value);
   if (!saved) setNotice('team-message', 'このブラウザではチームの選択を保存できません。', true);
@@ -475,7 +657,7 @@ function setResultButtons(visible) {
 
 exportButton.addEventListener('click', async () => {
   const selection = selectedClips();
-  if (!selection.length || exportController || pendingImports) return;
+  if (editorBusy() || !selection.length || selection.some((clip) => !clip.file)) return;
   exportController = new AbortController();
   updateEditorControls();
   const title = getTitle();
@@ -493,9 +675,7 @@ exportButton.addEventListener('click', async () => {
   try {
     const blob = await exportVideo({
       clips: selection, ...title,
-      titleDuration: Number(titleDuration.value),
-      transitionDuration: Number(byId('transition').value),
-      resolution: Number(byId('resolution').value),
+      ...getOutputSettings(),
       signal: exportController.signal,
       onProgress: ({ progress, stage }) => {
         showProgress('export', progress);
@@ -503,7 +683,7 @@ exportButton.addEventListener('click', async () => {
       },
     });
     const youtubeMetadata = createYouTubeMetadata(title);
-    const filename = `${[...youtubeMetadata.title].slice(0, 90).join('').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim() || '試合動画'}.mp4`;
+    const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
     result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {
       link.href = result.url;

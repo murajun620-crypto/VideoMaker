@@ -47,6 +47,14 @@ button:disabled { cursor: default; }
 .button-secondary:disabled { opacity: .65; }
 .button-quiet { background: #f8f8fc; border-color: #e8e8f1; color: #45465c; }
 
+.project-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px; margin-bottom: 13px; }
+.project-actions, .release-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.project-toolbar .button { min-height: 37px; padding: 7px 10px; font-size: .82rem; }
+.project-toolbar .button .icon { width: 15px; height: 15px; }
+.app-version { color: var(--muted); font-size: .81rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.project-toolbar .notice { margin: 0; flex-basis: 100%; }
+.project-toolbar .update-notice { text-align: end; }
+
 .editor-grid { display: grid; grid-template-columns: minmax(0, 1.88fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
 .panel { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 2px 5px #292a4d05; }
 .panel-heading { min-height: 60px; padding: 14px 19px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #edf0f5; }

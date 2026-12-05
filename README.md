@@ -12,6 +12,14 @@ iPhoneで撮影した試合動画を撮影時刻順につなぎ、冒頭に大�
 
 デスクトップ版のChromeやEdgeなど、対応するブラウザでは映像のデコードとエンコードでハードウェア支援を優先します。利用できる支援は端末とブラウザ、動画の形式で変わります。HDR素材や対応外の音声形式などの場合は、自動でFFmpeg WebAssemblyの互換方式に切り替わります。初めて使う変換ライブラリは jsDelivr から取得します。FFmpeg WebAssemblyは約32 MBです。所要時間や扱える素材の量は端末の性能・空きメモリに依存します。
 
+## プロジェクトを保存・再開する
+
+「プロジェクトを保存」で、テロップ、書き出し設定、素材の順序と選択状態を `.matchcut.json` に保存します。元の素材は、フォルダを基準にした相対パス、または単体で選んだときのファイル名だけで参照します。
+
+「プロジェクトを開く」で設定と一覧を復元したら、元のフォルダや動画を選んで素材を再接続してください。同名素材などで特定できない場合は、一覧で未接続の素材を押して個別に再指定できます。
+
+画面の「更新確認」で、表示中のバージョンと公開版を比較します。更新がある場合は、今の編集画面を開いたまま最新版を別のタブで開けます。
+
 ## ローカルで起動
 
 Node.jsがある環境で、プロジェクトフォルダから実行します。依存パッケージのインストールは不要です。
@@ -27,6 +35,8 @@ node scripts/serve.mjs
 1. ファイル一式を公開先リポジトリの `main` に追加します。
 2. GitHubのリポジトリで **Settings → Pages → Build and deployment → Source → GitHub Actions** を選びます。
 3. **Actions → Deploy GitHub Pages → Run workflow** から初回公開を実行します。実行結果に公開URLが表示され、その後は `main` にプッシュするたびに更新されます。
+
+リリース時は `index.html` の `matchcut-version` を更新してください。「更新確認」はこの値を公開版と比較します。
 
 [GitHub Pagesの公式手順](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 

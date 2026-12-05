@@ -166,27 +166,41 @@ export function compareClips(a, b) {
   const timeA = a.timestamp ?? Infinity;
   const timeB = b.timestamp ?? Infinity;
   if (timeA !== timeB) return timeA < timeB ? -1 : 1;
-  return filenameOrder.compare(a.file.webkitRelativePath || a.file.name, b.file.webkitRelativePath || b.file.name);
+  const pathA = a.path || a.file?.webkitRelativePath || a.file?.name || a.name || '';
+  const pathB = b.path || b.file?.webkitRelativePath || b.file?.name || b.name || '';
+  return filenameOrder.compare(pathA, pathB);
 }
 
-async function walkFileHandle(handle, files) {
+function joinSourcePath(directory, name) {
+  return [directory, name].filter(Boolean).join('/');
+}
+
+function droppedSource(file, directory = '') {
+  const path = directory ? joinSourcePath(directory, file.name) : file.webkitRelativePath || file.name;
+  return { file, path };
+}
+
+async function walkFileHandle(handle, sources, directory = '') {
   if (handle.kind === 'file') {
-    files.push(await handle.getFile());
+    sources.push(droppedSource(await handle.getFile(), directory));
   } else if (handle.kind === 'directory') {
+    const path = joinSourcePath(directory, handle.name);
     for await (const entry of handle.values()) {
-      await walkFileHandle(entry, files);
+      await walkFileHandle(entry, sources, path);
     }
   }
 }
 
-async function walkFileEntry(entry, files) {
+async function walkFileEntry(entry, sources, directory = '') {
   if (entry.isFile) {
-    files.push(await new Promise((resolve, reject) => entry.file(resolve, reject)));
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    sources.push(droppedSource(file, directory));
   } else if (entry.isDirectory) {
+    const path = joinSourcePath(directory, entry.name);
     const reader = entry.createReader();
     let entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
     while (entries.length) {
-      for (const child of entries) await walkFileEntry(child, files);
+      for (const child of entries) await walkFileEntry(child, sources, path);
       entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
     }
   }
@@ -217,37 +231,41 @@ function readDropItem(item) {
 
 async function resolveDropItem({ handle, entry, file }) {
   const access = await handle;
-  const files = [];
+  const sources = [];
   if (access) {
     try {
-      await walkFileHandle(access, files);
-      return files;
+      await walkFileHandle(access, sources);
+      return sources;
     } catch {
       // Try the alternate directory API if the handle is no longer available.
     }
   }
   if (entry) {
-    const legacyFiles = [];
+    const legacySources = [];
     try {
-      await walkFileEntry(entry, legacyFiles);
-      return legacyFiles;
+      await walkFileEntry(entry, legacySources);
+      return legacySources;
     } catch {
-      if (legacyFiles.length > files.length) return legacyFiles;
+      if (legacySources.length > sources.length) return legacySources;
     }
   }
-  if (files.length) return files;
+  if (sources.length) return sources;
   if (access?.kind === 'directory' || entry?.isDirectory) return [];
-  return file ? [file] : null;
+  return file ? [droppedSource(file)] : null;
 }
 
-export async function getDroppedFiles(dataTransfer) {
+export async function getDroppedSources(dataTransfer) {
   if (!dataTransfer) return [];
-  const fallback = Array.from(dataTransfer.files ?? []);
+  const fallback = Array.from(dataTransfer.files ?? [], (file) => droppedSource(file));
   const items = Array.from(dataTransfer.items ?? [])
     .filter(item => item.kind === 'file')
     .map(readDropItem);
   if (!items.length) return fallback;
   const results = await Promise.all(items.map(resolveDropItem));
-  if (results.every(files => files === null)) return fallback;
-  return results.flatMap(files => files ?? []);
+  if (results.every(sources => sources === null)) return fallback;
+  return results.flatMap(sources => sources ?? []);
+}
+
+export async function getDroppedFiles(dataTransfer) {
+  return (await getDroppedSources(dataTransfer)).map(({ file }) => file);
 }
