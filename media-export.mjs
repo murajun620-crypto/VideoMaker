@@ -515,16 +515,27 @@ function readVideoBitrate(engine) {
   }
 }
 
-function reportFfmpegProgress(engine, frameRate, partFrames, stage, { startFrame = 0, totalFrames = partFrames, span = 0.82 } = {}) {
-  let previous = 0.15 + span * startFrame / totalFrames;
-  progress(previous, stage);
+function formatProgressTime(seconds) {
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, '0');
+  return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+export function reportFfmpegProgress(engine, frameRate, partFrames, stage, {
+  startFrame = 0, totalFrames = partFrames, base = 0.15, span = 0.82, onProgress = progress,
+} = {}) {
+  const duration = formatProgressTime(Math.ceil(partFrames / frameRate));
+  let previousSecond = -1;
+  const report = (frames) => {
+    const second = Math.floor(frames / frameRate);
+    if (second <= previousSecond) return;
+    previousSecond = second;
+    const current = base + span * (startFrame + frames) / totalFrames;
+    onProgress(current, `${stage}（処理済み ${formatProgressTime(second)} / ${duration}）`);
+  };
+  report(0);
   engine.setProgress(({ time }) => {
-    const frames = Math.max(0, Math.min(partFrames, time / 1_000_000 * frameRate));
-    const current = 0.15 + span * (startFrame + frames) / totalFrames;
-    if (current > previous + 0.005) {
-      previous = current;
-      progress(current, stage);
-    }
+    // FFmpeg can report a very large sentinel before any output packet has a timestamp.
+    if (Number.isSafeInteger(time) && time >= 0) report(Math.min(partFrames, time / 1_000_000 * frameRate));
   });
 }
 
@@ -573,14 +584,7 @@ async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
     const output = await storage.createFile('output.mp4');
     try {
       mountFfmpegOutput(fs, output);
-      let lastProgress = 0.9;
-      engine.setProgress(({ time }) => {
-        const current = 0.9 + 0.08 * Math.min(1, Math.max(0, time * frameRate / (totalFrames * 1_000_000)));
-        if (current > lastProgress + 0.005) {
-          lastProgress = current;
-          progress(current, '変換した素材を1本のMP4に結合中');
-        }
-      });
+      reportFfmpegProgress(engine, frameRate, totalFrames, '変換した素材を1本のMP4に結合中', { base: 0.9, span: 0.08 });
       try {
         runFfmpeg(engine, join.args, logs, '変換した素材をMP4に結合できませんでした。');
         if (!output.size) throw new Error('結合したMP4が空です。');
