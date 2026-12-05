@@ -1,6 +1,6 @@
 import { compareClips, getDroppedFiles, isVideoFile, readCaptureTime } from './clips.mjs';
-import { createYouTubeMetadata, formatMatchup } from './match-details.mjs';
-import { exportVideo } from './media-export.mjs';
+import { createYouTubeMetadata, formatMatchup, getTitleOpacity } from './match-details.mjs?v=2';
+import { exportVideo } from './media-export.mjs?v=2';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
 } from './youtube.mjs';
@@ -8,6 +8,8 @@ import {
 const byId = (id) => document.getElementById(id);
 const clipList = byId('clip-list');
 const video = byId('preview-video');
+const titleOverlay = byId('title-overlay');
+const titleDuration = byId('title-duration');
 const exportButton = byId('export-button');
 const teamSelect = byId('team-select');
 const teamDialog = byId('team-dialog');
@@ -18,7 +20,7 @@ const youtubeForm = byId('youtube-form');
 const youtubeClient = byId('youtube-client');
 const youtubeConsent = byId('youtube-consent');
 const titleInputs = ['event-title', 'round', 'opponent'].map(byId);
-const renderOptions = ['title-duration', 'transition', 'resolution'].map(byId);
+const renderOptions = [titleDuration, byId('transition'), byId('resolution')];
 const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'medium' });
 const timeSources = { recorded: '撮影日時', container: '動画の作成日時', modified: 'ファイルの更新日時' };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
@@ -31,6 +33,9 @@ let pendingImports = 0;
 let previewClip = null;
 let previewUrl = '';
 let previewingResult = false;
+let previewTitleEnabled = false;
+let titleEndsWithClip = false;
+let titleFrame = 0;
 let exportController = null;
 let result = null;
 let uploadController = null;
@@ -157,6 +162,19 @@ function buildIcon(name) {
   return svg;
 }
 
+function updateTitleOpacity() {
+  const opacity = previewTitleEnabled
+    ? (video.hidden ? 1 : getTitleOpacity(video.currentTime, titleDuration.value, titleEndsWithClip ? video.duration : Infinity))
+    : 0;
+  titleOverlay.hidden = opacity === 0;
+  titleOverlay.style.opacity = String(opacity);
+}
+
+function animateTitle() {
+  updateTitleOpacity();
+  titleFrame = video.paused || video.ended ? 0 : requestAnimationFrame(animateTitle);
+}
+
 function updateTitlePreview() {
   const { title, round, team, opponent } = getTitle();
   const details = [round, formatMatchup({ team, opponent })].filter(Boolean).join('  /  ');
@@ -165,9 +183,11 @@ function updateTitlePreview() {
     line.textContent = text;
     line.hidden = !text;
   }
-  const opening = !previewClip || previewClip === selectedClips()[0];
-  byId('title-overlay').hidden = previewingResult || !opening || !byId('show-title').checked
-    || !(title || details) || video.currentTime >= Number(byId('title-duration').value);
+  const selection = selectedClips();
+  const opening = !previewClip || previewClip === selection[0];
+  previewTitleEnabled = !previewingResult && opening && byId('show-title').checked && Boolean(title || details);
+  titleEndsWithClip = selection.length === 1;
+  updateTitleOpacity();
 }
 
 function updatePreviewHighlight() {
@@ -199,8 +219,12 @@ function showPreview(clip = null, exported = null) {
   updateTitlePreview();
 }
 
-video.addEventListener('timeupdate', updateTitlePreview);
-video.addEventListener('loadedmetadata', updateTitlePreview);
+video.addEventListener('play', () => {
+  if (!titleFrame) titleFrame = requestAnimationFrame(animateTitle);
+});
+for (const event of ['timeupdate', 'loadedmetadata', 'seeking', 'seeked', 'pause', 'ended']) {
+  video.addEventListener(event, updateTitleOpacity);
+}
 video.addEventListener('error', () => {
   if (!video.getAttribute('src')) return;
   video.hidden = true;
@@ -208,6 +232,7 @@ video.addEventListener('error', () => {
   byId('preview-message').textContent = previewingResult
     ? 'このブラウザで再生できません。MP4を保存してご確認ください。'
     : 'このブラウザで素材を再生できません。書き出して確認できます。';
+  updateTitleOpacity();
 });
 
 function updateEditorControls() {
@@ -447,7 +472,7 @@ exportButton.addEventListener('click', async () => {
   try {
     const blob = await exportVideo({
       clips: selection, ...title,
-      titleDuration: Number(byId('title-duration').value),
+      titleDuration: Number(titleDuration.value),
       transitionDuration: Number(byId('transition').value),
       resolution: Number(byId('resolution').value),
       signal: exportController.signal,

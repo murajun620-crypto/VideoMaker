@@ -1,3 +1,21 @@
+const TITLE_START = 0.5;
+const TITLE_FADE = 0.3;
+
+export function getTitleTiming(duration, videoDuration = Infinity) {
+  const seconds = Number(duration);
+  const length = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const limit = Number.isFinite(videoDuration) ? videoDuration : Infinity;
+  const end = Math.min(TITLE_START + length, limit);
+  const fade = Math.max(0, Math.min(TITLE_FADE, (end - TITLE_START) / 2));
+  return { start: TITLE_START, end, fade };
+}
+
+export function getTitleOpacity(time, duration, videoDuration) {
+  const { start, end, fade } = getTitleTiming(duration, videoDuration);
+  if (!fade || time <= start || time >= end) return 0;
+  return Math.min(1, (time - start) / fade, (end - time) / fade);
+}
+
 export function formatMatchup({ team = '', opponent = '' }) {
   if (team && opponent) return `${team} vs ${opponent}`;
   return team || (opponent && `対戦相手 ${opponent}`);

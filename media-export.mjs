@@ -1,4 +1,4 @@
-import { formatMatchup } from './match-details.mjs';
+import { formatMatchup, getTitleTiming } from './match-details.mjs?v=2';
 
 const FRAME_RATE = 30;
 const SAMPLE_RATE = 48_000;
@@ -205,9 +205,19 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
     audio = mergedAudio;
   }
 
-  if (overlay) {
-    inputs.push('-i', OVERLAY_PATH);
-    filters.push(`${video}[${clips.length}:v:0]overlay=enable='lt(t,${Number(titleDuration)})':format=auto[vtitle]`);
+  const { start, end, fade } = getTitleTiming(titleDuration, totalFrames / FRAME_RATE);
+  if (overlay && end > start) {
+    const duration = (end - start).toFixed(6);
+    const ramp = fade.toFixed(6);
+    const fadeOutStart = (end - start - fade).toFixed(6);
+    inputs.push('-framerate', String(FRAME_RATE), '-i', OVERLAY_PATH);
+    // Keep the transparent graphic as a separate, finite stream on the video timeline.
+    filters.push(
+      `[${clips.length}:v:0]format=rgba,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},`
+      + `fade=t=in:st=0:d=${ramp}:alpha=1,fade=t=out:st=${fadeOutStart}:d=${ramp}:alpha=1,`
+      + `setpts=PTS+${start.toFixed(6)}/TB[titlegraphic]`,
+    );
+    filters.push(`${video}[titlegraphic]overlay=eof_action=pass:repeatlast=0:format=auto[vtitle]`);
     video = '[vtitle]';
   }
 
