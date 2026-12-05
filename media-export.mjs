@@ -247,8 +247,8 @@ function makeCommand(clips, {
   // The graph can hold all its decoders open, so keep each decoder single-threaded.
   const inputThreads = parallel ? ['-threads:v', '1', '-thread_queue_size', '0'] : [];
   const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
-  // HDR tone mapping supports slice threading. Keep it within the wider CPU budget.
-  const filterThreadCount = threads >= 8 && clips.some(({ hdr }) => hdr) ? 4 : 1;
+  // Use slice threading for HDR and for the bounded dissolve graph of a single export unit.
+  const filterThreadCount = threads >= 8 && (unit?.overlap || clips.some(({ hdr }) => hdr)) ? 4 : 1;
   const filterThreads = parallel ? ['-filter_complex_threads', String(filterThreadCount)] : [];
   const encoderThreads = parallel ? ['-threads:v', String(threads)] : [];
   const filters = [];
