@@ -142,7 +142,7 @@ export async function exportVideo({
       });
       worker.addEventListener('messageerror', () => reject(new Error('書き出し結果を受け取れませんでした。')));
       worker.addEventListener('message', ({ data }) => {
-        if (data.type === 'progress') onProgress({ progress: data.progress, stage: data.stage });
+        if (data.type === 'progress') onProgress({ progress: Math.min(0.99, data.progress), stage: data.stage });
         if (data.type === 'done') {
           if (data.blob instanceof Blob && data.blob.size) resolve(data);
           else reject(new Error('書き出したMP4を受け取れませんでした。'));
@@ -152,6 +152,7 @@ export async function exportVideo({
       worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode });
     });
     if (videoInfo) onVideoInfo?.(videoInfo);
+    onProgress({ progress: 1, stage: '書き出し完了' });
     return blob;
   } finally {
     signal?.removeEventListener('abort', cancel);
@@ -322,8 +323,8 @@ function mountFfmpegOutput(fs, output) {
   };
 }
 
-async function renderWithFfmpeg(options, onVideoInfo) {
-  progress(0.01, '互換方式の変換エンジンを読み込み中');
+async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
+  progress(0.01, fallbackMessage || '互換方式の変換エンジンを読み込み中');
   let engine;
   try {
     const { default: createEngine } = await import(CORE_URL);
@@ -399,12 +400,13 @@ async function renderInWorker(options) {
   validateQualityProfile(qualityProfile);
   let blob;
   let videoInfo;
+  let fallbackMessage;
   const onVideoInfo = (info) => { videoInfo = info; };
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=8');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=9');
       blob = await renderHardwareVideo({
         ...options,
         frameRate,
@@ -414,22 +416,15 @@ async function renderInWorker(options) {
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
       });
       if (!blob.size) throw new Error('書き出したMP4が空です。');
-      if (usesFixedVideoBitrate(options.height, frameRate, qualityProfile)) {
-        const target = getVideoBitrate(options.height, frameRate, qualityProfile);
-        const actual = videoInfo?.videoBitrate;
-        if (!Number.isFinite(actual) || Math.abs(actual - target) > target * 0.1) {
-          blob = undefined;
-          progress(0, 'GPUで16 Mbpsに近づけられないため、互換方式で書き出し直します');
-        }
-      }
-    } catch {
+    } catch (error) {
       blob = undefined;
-      progress(0, 'ハードウェア支援を利用できないため、互換方式に切り替えます');
+      fallbackMessage = error?.code === 'GPU_FIXED_BITRATE_UNAVAILABLE'
+        ? 'GPUで16 Mbpsを維持できなかったため、CPU互換で書き出します'
+        : 'GPUでの書き出しが続けられないため、CPU互換に切り替えます';
     }
   }
 
-  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo);
-  progress(1, '書き出し完了');
+  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo, fallbackMessage);
   self.postMessage({ type: 'done', blob, videoInfo });
 }
 

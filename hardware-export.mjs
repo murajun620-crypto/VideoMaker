@@ -23,6 +23,60 @@ function preferredAvcCodecString(height, frameRate) {
   return frameRate === 60 ? 'avc1.64002a' : 'avc1.640028';
 }
 
+function fixedBitrateError(cause) {
+  const error = new Error('GPU encoding could not sustain the requested fixed video bitrate.', { cause });
+  error.code = 'GPU_FIXED_BITRATE_UNAVAILABLE';
+  return error;
+}
+
+async function verifyFixedBitrate(media, context, encoding, frameRate) {
+  const warmupSeconds = 1;
+  const sampleSeconds = 3;
+  const totalFrames = (warmupSeconds + sampleSeconds) * frameRate;
+  const { canvas } = context;
+  const markerSize = Math.floor(canvas.height / 18);
+  let measuredBytes = 0;
+  let measuredPackets = 0;
+  let output;
+  try {
+    output = new media.Output({
+      format: new media.Mp4OutputFormat({ fastStart: 'reserve' }),
+      target: new media.NullTarget(),
+    });
+    const source = new media.CanvasSource(canvas, {
+      codec: 'avc',
+      ...encoding,
+      onEncodedPacket(packet) {
+        if (packet.timestamp >= warmupSeconds) {
+          measuredBytes += packet.byteLength;
+          measuredPackets++;
+        }
+      },
+    });
+    output.addVideoTrack(source, { frameRate, maximumPacketCount: totalFrames });
+    await output.start();
+    // A low-motion scene reveals drivers that accept the constant mode but omit its padding.
+    for (let frame = 0; frame < totalFrames; frame++) {
+      context.fillStyle = '#303830';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = '#454d45';
+      context.fillRect(markerSize + frame, markerSize, markerSize, markerSize);
+      await source.add(frame / frameRate, 1 / frameRate);
+    }
+    source.close();
+    await output.finalize();
+  } catch (cause) {
+    await output?.cancel().catch(() => {});
+    throw fixedBitrateError(cause);
+  }
+
+  const observedBitrate = measuredBytes * 8 / sampleSeconds;
+  const bitrateRatio = observedBitrate / encoding.bitrate;
+  if (measuredPackets !== sampleSeconds * frameRate || bitrateRatio < 0.9 || bitrateRatio > 1.1) {
+    throw fixedBitrateError(new Error(`GPU probe measured ${Math.round(observedBitrate)} b/s from ${measuredPackets} packets.`));
+  }
+}
+
 async function drawFrame(stream, context) {
   const { value: sample } = await stream.iterator.next();
   if (!sample) throw new Error('A video frame was unavailable for hardware export.');
@@ -171,7 +225,8 @@ export async function renderHardwareVideo({
     if (await media.canEncodeVideo('avc', { ...probe, fullCodecString })) {
       encoding.fullCodecString = fullCodecString;
     } else if (!await media.canEncodeVideo('avc', probe)) {
-      throw new Error('H.264 encoding is unavailable for the requested hardware, dimensions and frame rate.');
+      const error = new Error('H.264 encoding is unavailable for the requested hardware, dimensions and frame rate.');
+      throw fixedBitrate ? fixedBitrateError(error) : error;
     }
 
     const frameCounts = clips.map((clip) => Math.max(1, Math.round((clip.endTimestamp - clip.firstTimestamp) * frameRate)));
@@ -180,6 +235,10 @@ export async function renderHardwareVideo({
     const context = canvas.getContext('2d', { alpha: false, willReadFrequently: false });
     if (!context) throw new Error('The hardware export canvas could not be created.');
     context.imageSmoothingQuality = 'high';
+    if (fixedBitrate) {
+      onProgress(0.1, 'GPUの固定ビットレートを確認中');
+      await verifyFixedBitrate(media, context, encoding, frameRate);
+    }
     if (overlay) overlayImage = await createImageBitmap(overlay);
 
     const file = new Mp4OutputFile();
