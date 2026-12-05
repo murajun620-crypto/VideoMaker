@@ -27,7 +27,7 @@ jobs:
       - name: Collect the static site
         run: |
           mkdir site
-          cp index.html privacy.html styles.css favicon.svg app.mjs clips.mjs grouping.mjs batch-ui.mjs batch-queue.mjs match-details.mjs media-export.mjs mp4-output.mjs export-timeline.mjs hardware-export.mjs hardware-audio.mjs youtube.mjs project.mjs update.mjs export-worker.mjs encoder-frame.html encoder-frame.mjs cpu-isolation-sw.js site/
+          cp index.html privacy.html styles.css favicon.svg app.mjs clips.mjs grouping.mjs batch-ui.mjs batch-queue.mjs match-details.mjs media-export.mjs mp4-output.mjs cpu-export-plan.mjs cpu-segment-join.mjs cpu-export-storage.mjs export-timeline.mjs hardware-export.mjs hardware-audio.mjs youtube.mjs project.mjs update.mjs export-worker.mjs encoder-frame.html encoder-frame.mjs cpu-isolation-sw.js site/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site

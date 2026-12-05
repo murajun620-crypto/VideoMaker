@@ -1,6 +1,9 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { openExportWorker } from './export-worker.mjs?v=2';
+import { planCpuExportUnits } from './cpu-export-plan.mjs';
+import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
+import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-storage.mjs';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
@@ -9,6 +12,7 @@ import {
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const PARALLEL_CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
+const SEGMENT_PATH = '/segment.mov';
 const OVERLAY_PATH = '/title.png';
 const PROBE_PATH = '/probe.json';
 const TITLE_TYPEFACE = '"Noto Sans JP"';
@@ -133,6 +137,7 @@ export async function exportVideo({
     : null;
   if (signal?.aborted) throw abortError(signal);
 
+  const exportId = globalThis.crypto?.randomUUID?.();
   const worker = await openExportWorker(new URL(import.meta.url), signal);
   let cancel;
   try {
@@ -150,9 +155,12 @@ export async function exportVideo({
           if (data.blob instanceof Blob && data.blob.size) resolve(data);
           else reject(new Error('書き出したMP4を受け取れませんでした。'));
         }
-        if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
+        if (data.type === 'error') {
+          if (data.detail) console.warn('MatchCut export:', data.detail);
+          reject(new Error(data.message, { cause: data.detail }));
+        }
       });
-      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode });
+      worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode, exportId });
     });
     if (videoInfo) onVideoInfo?.(videoInfo);
     onProgress({ progress: 1, stage: '書き出し完了' });
@@ -160,6 +168,7 @@ export async function exportVideo({
   } finally {
     signal?.removeEventListener('abort', cancel);
     worker.terminate();
+    if (exportId) void cleanupCpuExportStorage(exportId).catch(console.warn);
   }
 }
 
@@ -214,7 +223,7 @@ function parseFrameRate(value) {
 
 function makeCommand(clips, {
   width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE, threads = 1,
-}) {
+}, unit) {
   const samplesPerFrame = SAMPLE_RATE / frameRate;
   const targetBitrate = getVideoBitrate(height, frameRate, qualityProfile);
   const bitrate = String(targetBitrate);
@@ -229,11 +238,14 @@ function makeCommand(clips, {
   if (parallel) x264Params.push('lookahead-threads=1');
   if (x264Params.length) rateControl.push('-x264-params', x264Params.join(':'));
   const seconds = (frames) => (frames / frameRate).toFixed(6);
-  const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
+  const partTimeline = unit
+    ? { overlaps: unit.overlap ? [unit.overlap] : [], totalFrames: unit.frames }
+    : planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
+  const { slots, overlaps, totalFrames } = partTimeline;
   const useFade = overlaps.some((frames) => frames > 0);
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
   // The graph can hold all its decoders open, so keep each decoder single-threaded.
-  const inputThreads = parallel ? ['-threads:v', '1'] : [];
+  const inputThreads = parallel ? ['-threads:v', '1', '-thread_queue_size', '0'] : [];
   const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
   // HDR tone mapping supports slice threading. Keep it within the wider CPU budget.
   const filterThreadCount = threads >= 8 && clips.some(({ hdr }) => hdr) ? 4 : 1;
@@ -243,6 +255,8 @@ function makeCommand(clips, {
   const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
 
   clips.forEach((clip, index) => {
+    const startFrame = clip.startFrame ?? 0;
+    const endFrame = clip.endFrame ?? clip.frames;
     const scale = `scale=w='max(2,trunc(min(${width},${height}*dar)/2)*2)':h='max(2,trunc(min(${height},${width}/dar)/2)*2)'${scaleFlags}`;
     // Convert iPhone HLG or PQ before blending with SDR clips and the graphic.
     const color = clip.hdr
@@ -251,14 +265,14 @@ function makeCommand(clips, {
     filters.push(
       `[${index}:${clip.videoIndex}]setpts=PTS-STARTPTS,fps=${frameRate}:start_time=0:eof_action=pass,`
       + `${scale}${color},format=${workingFormat},setsar=1,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`
-      + `tpad=stop_mode=clone:stop_duration=0.2,trim=end_frame=${clip.frames},settb=1/${frameRate},setpts=N[v${index}]`,
+      + `tpad=stop_mode=clone:stop_duration=0.2,trim=start_frame=${startFrame}:end_frame=${endFrame},settb=1/${frameRate},setpts=N[v${index}]`,
     );
 
-    const sampleCount = clip.frames * samplesPerFrame;
+    const audioRange = `atrim=start_sample=${startFrame * samplesPerFrame}:end_sample=${endFrame * samplesPerFrame}`;
     const audio = clip.audioIndex === undefined
       ? `anullsrc=r=${SAMPLE_RATE}:cl=stereo`
       : `[${index}:${clip.audioIndex}]asetpts=PTS-(${clip.audioOffset.toFixed(6)})/TB,aresample=${SAMPLE_RATE}:async=1:first_pts=0,apad`;
-    filters.push(`${audio},aformat=sample_fmts=fltp:sample_rates=${SAMPLE_RATE}:channel_layouts=stereo,atrim=end_sample=${sampleCount},asetpts=N/SR/TB[a${index}]`);
+    filters.push(`${audio},aformat=sample_fmts=fltp:sample_rates=${SAMPLE_RATE}:channel_layouts=stereo,${audioRange},asetpts=N/SR/TB[a${index}]`);
   });
 
   let video = '[v0]';
@@ -268,7 +282,8 @@ function makeCommand(clips, {
     const mergedVideo = `[vj${next}]`;
     const mergedAudio = `[aj${next}]`;
     if (overlap > 0) {
-      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(slots[next].startFrame)}${mergedVideo}`);
+      const offset = unit ? totalFrames - overlap : slots[next].startFrame;
+      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(offset)}${mergedVideo}`);
       filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * samplesPerFrame}:c1=qsin:c2=qsin${mergedAudio}`);
     } else {
       filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${frameRate}${mergedVideo}`);
@@ -278,18 +293,23 @@ function makeCommand(clips, {
     audio = mergedAudio;
   }
 
-  const { start, end, fade } = getTitleTiming(titleDuration, totalFrames / frameRate);
-  if (overlay && end > start) {
+  const { start, end, fade } = getTitleTiming(titleDuration, (unit?.timelineFrames ?? totalFrames) / frameRate);
+  const firstFrame = unit?.startFrame ?? 0;
+  const titleStartFrame = Math.round(start * frameRate);
+  if (overlay && end > start && firstFrame < end * frameRate && firstFrame + totalFrames > titleStartFrame) {
     const duration = (end - start).toFixed(6);
     const ramp = fade.toFixed(6);
     const fadeOutStart = (end - start - fade).toFixed(6);
-    if (parallel) inputs.push('-threads:v', '1');
+    const graphicStart = Math.max(0, firstFrame - titleStartFrame);
+    const graphicEnd = firstFrame + totalFrames - titleStartFrame;
+    const localStart = Math.max(0, titleStartFrame - firstFrame);
+    inputs.push(...inputThreads);
     inputs.push('-framerate', String(frameRate), '-i', OVERLAY_PATH);
     // Keep the transparent graphic as a separate, finite stream on the video timeline.
     filters.push(
       `[${clips.length}:v:0]format=rgba,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},`
       + `fade=t=in:st=0:d=${ramp}:alpha=1,fade=t=out:st=${fadeOutStart}:d=${ramp}:alpha=1,`
-      + `setpts=PTS+${start.toFixed(6)}/TB[titlegraphic]`,
+      + `trim=start_frame=${graphicStart}:end_frame=${graphicEnd},settb=1/${frameRate},setpts=PTS-STARTPTS+${localStart}[titlegraphic]`,
     );
     filters.push(`${video}[titlegraphic]overlay=eof_action=pass:repeatlast=0:format=auto[vtitle]`);
     video = '[vtitle]';
@@ -302,15 +322,18 @@ function makeCommand(clips, {
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
       '-r', String(frameRate), '-c:v', 'libx264', ...encoderThreads, '-preset', 'veryfast',
       ...rateControl,
-      '-profile:v', 'high', '-bf', '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
+      '-profile:v', 'high', '-bf', unit ? '0' : '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
-      '-c:a', 'aac', '-b:a', String(EXPORT_AUDIO_BITRATE), '-movflags', '+faststart', OUTPUT_PATH,
+      ...(unit
+        ? ['-c:a', 'pcm_s16le', '-video_track_timescale', String(CPU_SEGMENT_TIMESCALE),
+          '-movie_timescale', String(CPU_SEGMENT_TIMESCALE), SEGMENT_PATH]
+        : ['-c:a', 'aac', '-b:a', String(EXPORT_AUDIO_BITRATE), '-movflags', '+faststart', OUTPUT_PATH]),
     ],
   };
 }
 
-function mountFfmpegOutput(fs, output) {
-  const node = fs.create(OUTPUT_PATH);
+function mountFfmpegOutput(fs, output, path = OUTPUT_PATH) {
+  const node = fs.create(path);
   const originalSetattr = node.node_ops.setattr;
   node.node_ops = {
     ...node.node_ops,
@@ -403,10 +426,11 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
       let parallel;
       try {
         parallel = await loadParallelFfmpeg();
-        return renderWithFfmpegEngine(parallel.engine, options, onVideoInfo, threads, overlayBytes);
+        return await renderWithFfmpegEngine(parallel.engine, options, onVideoInfo, threads, overlayBytes);
       } catch (error) {
         parallelErrors.push(error);
         // A core startup failure cannot be fixed by changing the encoder thread count.
+        if (error?.code === 'CPU_FINALIZE_FAILED' || error?.name === 'QuotaExceededError') throw error;
         if (!parallel) break;
       } finally {
         parallel?.dispose();
@@ -425,7 +449,7 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
     } catch (error) {
       throw new Error('変換エンジンを読み込めませんでした。ネット接続を確認して再試行してください。', { cause: error });
     }
-    return renderWithFfmpegEngine(engine, options, onVideoInfo, 1, overlayBytes);
+    return await renderWithFfmpegEngine(engine, options, onVideoInfo, 1, overlayBytes);
   } catch (error) {
     if (!parallelErrors.length) throw error;
     const failures = [...parallelErrors, error];
@@ -434,7 +458,7 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   }
 }
 
-function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBytes) {
+async function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBytes) {
   const logs = [];
   engine.setLogger(({ message }) => {
     if (logs.length >= 20) logs.shift();
@@ -458,41 +482,128 @@ function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBy
     : requestedFrameRate;
   // Each clip's video and audio use an identical frame-derived duration.
   const clips = sourceClips.map((clip) => ({ ...clip, frames: Math.max(1, Math.round(clip.duration * frameRate)) }));
-  const command = makeCommand(clips, { ...options, frameRate, threads });
+  const settings = { ...options, frameRate, threads };
   const threadLabel = threads > 1 ? `・CPU並列 ${threads}スレッド` : '';
   const encodingStage = `互換方式で書き出し中（${frameRate} fps${threadLabel}）`;
-  let lastProgress = 0.15;
-  progress(lastProgress, encodingStage);
-  engine.setProgress(({ time }) => {
-    const fraction = Math.max(0, Math.min(1, time / 1_000_000 * frameRate / command.totalFrames));
-    const current = 0.15 + 0.82 * fraction;
-    if (current > lastProgress + 0.005) {
-      lastProgress = current;
-      progress(current, encodingStage);
-    }
-  });
+  const frames = clips.map((clip) => clip.frames);
+  const estimatedBytes = frames.reduce((sum, count) => sum + count, 0) / frameRate
+    * (getVideoBitrate(options.height, frameRate, options.qualityProfile) + EXPORT_AUDIO_BITRATE) / 8;
+  const result = clips.length > 4 || estimatedBytes >= 1_500_000_000
+    ? await renderCpuExportUnits(engine, clips, settings, encodingStage, logs)
+    : renderCpuExportDirect(engine, clips, settings, encodingStage, logs);
+  onVideoInfo({ videoBitrate: result.videoBitrate, frameRate, method: 'compatible', threads });
+  return result.blob;
+}
 
+function runFfmpeg(engine, args, logs, failureMessage) {
+  engine.reset();
   logs.length = 0;
-  const output = new Mp4OutputFile();
-  mountFfmpegOutput(engine.FS, output);
-  engine.exec(...command.args);
-  if (engine.ret !== 0) throw new Error('動画を書き出せませんでした。素材や出力解像度を変更して再試行してください。', { cause: logs.join('\n') });
+  engine.exec(...args);
+  if (engine.ret !== 0) throw new Error(failureMessage, { cause: logs.join('\n') });
+}
 
-  progress(0.98, 'MP4を作成中');
-  if (!output.size) throw new Error('作成したMP4が空です。素材を確認してください。');
-  let videoBitrate;
+function readVideoBitrate(engine) {
   try {
     engine.reset();
     engine.ffprobe('-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=bit_rate',
       '-of', 'json', '-o', PROBE_PATH, OUTPUT_PATH);
     const { streams } = JSON.parse(engine.FS.readFile(PROBE_PATH, { encoding: 'utf8' }));
     const bitrate = Number(streams?.[0]?.bit_rate);
-    if (Number.isFinite(bitrate) && bitrate > 0) videoBitrate = bitrate;
+    if (Number.isFinite(bitrate) && bitrate > 0) return bitrate;
   } catch {
     // The completed file is usable even when FFprobe can't report the average rate.
   }
-  onVideoInfo({ videoBitrate, frameRate, method: 'compatible', threads });
-  return output.toBlob();
+}
+
+function reportFfmpegProgress(engine, frameRate, partFrames, stage, { startFrame = 0, totalFrames = partFrames, span = 0.82 } = {}) {
+  let previous = 0.15 + span * startFrame / totalFrames;
+  progress(previous, stage);
+  engine.setProgress(({ time }) => {
+    const frames = Math.max(0, Math.min(partFrames, time / 1_000_000 * frameRate));
+    const current = 0.15 + span * (startFrame + frames) / totalFrames;
+    if (current > previous + 0.005) {
+      previous = current;
+      progress(current, stage);
+    }
+  });
+}
+
+function renderCpuExportDirect(engine, clips, settings, stage, logs) {
+  const command = makeCommand(clips, settings);
+  reportFfmpegProgress(engine, settings.frameRate, command.totalFrames, stage);
+  const output = new Mp4OutputFile();
+  mountFfmpegOutput(engine.FS, output);
+  runFfmpeg(engine, command.args, logs, '動画を書き出せませんでした。素材や出力解像度を変更して再試行してください。');
+  progress(0.98, 'MP4を作成中');
+  if (!output.size) throw new Error('作成したMP4が空です。素材を確認してください。');
+  return { videoBitrate: readVideoBitrate(engine), blob: output.toBlob() };
+}
+
+async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
+  const { frameRate, transitionDuration, exportId } = settings;
+  const { units, totalFrames } = planCpuExportUnits(clips.map((clip) => clip.frames), transitionDuration, frameRate);
+  const { FS: fs } = engine;
+  const storage = await createCpuExportStorage(exportId);
+  try {
+    const parts = [];
+    for (const [index, unit] of units.entries()) {
+      const sources = unit.sources.map(({ clipIndex, ...range }) => ({ ...clips[clipIndex], ...range }));
+      const command = makeCommand(sources, settings, { ...unit, timelineFrames: totalFrames });
+      reportFfmpegProgress(engine, frameRate, unit.frames, `${stage} 素材 ${index + 1}/${units.length}`, {
+        startFrame: unit.startFrame, totalFrames, span: 0.75,
+      });
+      const name = `segment-${index}.mov`;
+      const output = await storage.createFile(name);
+      try {
+        mountFfmpegOutput(fs, output, SEGMENT_PATH);
+        runFfmpeg(engine, command.args, logs, `素材 ${index + 1}/${units.length} の変換に失敗しました。`);
+        if (!output.size) throw new Error(`素材 ${index + 1}/${units.length} の変換結果が空です。`);
+        parts.push({ name, data: await output.finish(), path: `/segments/${name}`, startFrame: unit.startFrame, frames: unit.frames });
+      } finally {
+        output.close();
+        fs.unlink(SEGMENT_PATH);
+      }
+    }
+
+    progress(0.90, '変換した素材を1本のMP4に結合中');
+    const join = makeCpuJoinCommand(parts, frameRate, OUTPUT_PATH);
+    fs.mkdir('/segments');
+    fs.mount(fs.filesystems.WORKERFS, { blobs: parts }, '/segments');
+    fs.writeFile(join.manifestPath, join.manifest);
+    const output = await storage.createFile('output.mp4');
+    try {
+      mountFfmpegOutput(fs, output);
+      let lastProgress = 0.9;
+      engine.setProgress(({ time }) => {
+        const current = 0.9 + 0.08 * Math.min(1, Math.max(0, time * frameRate / (totalFrames * 1_000_000)));
+        if (current > lastProgress + 0.005) {
+          lastProgress = current;
+          progress(current, '変換した素材を1本のMP4に結合中');
+        }
+      });
+      try {
+        runFfmpeg(engine, join.args, logs, '変換した素材をMP4に結合できませんでした。');
+        if (!output.size) throw new Error('結合したMP4が空です。');
+      } catch (error) {
+        if (error?.name === 'QuotaExceededError') throw error;
+        const failure = new Error(error.message, { cause: error.cause ?? error });
+        failure.code = 'CPU_FINALIZE_FAILED';
+        throw failure;
+      }
+      progress(0.98, 'MP4を保存できる形に準備中');
+      const videoBitrate = readVideoBitrate(engine);
+      const file = await output.finish();
+      fs.unmount('/segments');
+      for (const part of parts) await storage.removeFile(part.name);
+      parts.length = 0;
+      const blob = await storage.detachOutput(file);
+      return { videoBitrate, blob };
+    } finally {
+      output.close();
+    }
+  } finally {
+    await storage.dispose();
+  }
 }
 
 async function renderInWorker(options) {

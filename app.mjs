@@ -1,6 +1,6 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=15';
+import { exportVideo } from './media-export.mjs?v=16';
 import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=5';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
 import { setupUpdateCheck } from './update.mjs';
