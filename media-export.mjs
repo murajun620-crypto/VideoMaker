@@ -1,7 +1,6 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
+import { EXPORT_FRAME_RATE as FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE, planExportTimeline } from './export-timeline.mjs';
 
-const FRAME_RATE = 30;
-const SAMPLE_RATE = 48_000;
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
 const OVERLAY_PATH = '/title.png';
@@ -160,10 +159,7 @@ function seconds(frames) {
 }
 
 function makeCommand(clips, { width, height, overlay, titleDuration, transitionDuration }) {
-  const fadeFrames = Math.max(0, Math.round(transitionDuration * FRAME_RATE));
-  const overlaps = clips.slice(1).map((clip, index) =>
-    Math.min(fadeFrames, Math.floor(Math.min(clips[index].frames, clip.frames) / 2)),
-  );
+  const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration);
   const useFade = overlaps.some((frames) => frames > 0);
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
   const inputs = clips.flatMap(({ path }) => ['-i', path]);
@@ -190,19 +186,17 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
 
   let video = '[v0]';
   let audio = '[a0]';
-  let totalFrames = clips[0].frames;
   for (const [index, overlap] of overlaps.entries()) {
     const next = index + 1;
     const mergedVideo = `[vj${next}]`;
     const mergedAudio = `[aj${next}]`;
     if (overlap > 0) {
-      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(totalFrames - overlap)}${mergedVideo}`);
+      filters.push(`${video}[v${next}]xfade=transition=fade:duration=${seconds(overlap)}:offset=${seconds(slots[next].startFrame)}${mergedVideo}`);
       filters.push(`${audio}[a${next}]acrossfade=ns=${overlap * SAMPLE_RATE / FRAME_RATE}:c1=qsin:c2=qsin${mergedAudio}`);
     } else {
       filters.push(`${video}[v${next}]concat=n=2:v=1:a=0,settb=1/${FRAME_RATE}${mergedVideo}`);
       filters.push(`${audio}[a${next}]concat=n=2:v=0:a=1,asetpts=N/SR/TB${mergedAudio}`);
     }
-    totalFrames += clips[next].frames - overlap;
     video = mergedVideo;
     audio = mergedAudio;
   }
@@ -235,8 +229,8 @@ function makeCommand(clips, { width, height, overlay, titleDuration, transitionD
   };
 }
 
-async function renderInWorker(options) {
-  progress(0.01, '変換エンジンを読み込み中');
+async function renderWithFfmpeg(options) {
+  progress(0.01, '互換方式の変換エンジンを読み込み中');
   let engine;
   try {
     const { default: createEngine } = await import(CORE_URL);
@@ -266,13 +260,13 @@ async function renderInWorker(options) {
 
   const command = makeCommand(clips, options);
   let lastProgress = 0.15;
-  progress(lastProgress, '動画を書き出し中');
+  progress(lastProgress, '互換方式で書き出し中');
   engine.setProgress(({ time }) => {
     const fraction = Math.max(0, Math.min(1, time / 1_000_000 * FRAME_RATE / command.totalFrames));
     const current = 0.15 + 0.82 * fraction;
     if (current > lastProgress + 0.005) {
       lastProgress = current;
-      progress(current, '動画を書き出し中');
+      progress(current, '互換方式で書き出し中');
     }
   });
 
@@ -283,6 +277,28 @@ async function renderInWorker(options) {
   progress(0.98, 'MP4を作成中');
   const bytes = engine.FS.readFile(OUTPUT_PATH);
   if (!bytes.length) throw new Error('作成したMP4が空です。素材を確認してください。');
+  return bytes;
+}
+
+async function renderInWorker(options) {
+  let bytes;
+  if (typeof VideoEncoder === 'function' && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
+    try {
+      progress(0.01, 'ハードウェア支援を確認中');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs');
+      const data = await renderHardwareVideo({
+        ...options,
+        onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
+      });
+      bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (!bytes.length) throw new Error('書き出したMP4が空です。');
+    } catch {
+      bytes = undefined;
+      progress(0, 'ハードウェア支援を利用できないため、互換方式に切り替えます');
+    }
+  }
+
+  bytes ??= await renderWithFfmpeg(options);
   progress(1, '書き出し完了');
   self.postMessage({ type: 'done', bytes }, [bytes.buffer]);
 }

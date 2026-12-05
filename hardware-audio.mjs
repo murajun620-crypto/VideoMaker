@@ -1,0 +1,169 @@
+import { EXPORT_FRAME_RATE as FRAME_RATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE } from './export-timeline.mjs';
+
+const SAMPLES_PER_FRAME = SAMPLE_RATE / FRAME_RATE;
+const CHANNELS = 2;
+const BIT_RATE = 160_000;
+const BATCH_SAMPLES = 4_096;
+const HALF_PI = Math.PI / 2;
+
+class ClipAudioReader {
+  constructor(media, clip, slot) {
+    this.firstTimestamp = clip.firstTimestamp;
+    this.start = slot.startFrame * SAMPLES_PER_FRAME;
+    this.end = slot.endFrame * SAMPLES_PER_FRAME;
+    this.fadeIn = slot.fadeIn * SAMPLES_PER_FRAME;
+    this.fadeOut = slot.fadeOut * SAMPLES_PER_FRAME;
+    this.fadeOutStart = this.end - this.start - this.fadeOut;
+    this.iterator = new media.AudioSampleSink(clip.audioTrack).samples(
+      this.firstTimestamp,
+      this.firstTimestamp + slot.frames / FRAME_RATE,
+    );
+    this.left = new Float32Array(0);
+    this.right = new Float32Array(0);
+    this.sampleStart = 0;
+    this.sampleEnd = 0;
+    this.isStereo = false;
+    this.done = false;
+  }
+
+  async read() {
+    if (this.done) return false;
+    const result = await this.iterator.next();
+    if (result.done) {
+      this.done = true;
+      return false;
+    }
+
+    const sample = result.value;
+    try {
+      const channels = sample.numberOfChannels;
+      if (sample.sampleRate !== SAMPLE_RATE || (channels !== 1 && channels !== CHANNELS) || !Number.isFinite(sample.timestamp)) {
+        throw new Error('高速書き出しに対応していない音声形式です。');
+      }
+      const size = sample.numberOfFrames;
+      this.sampleStart = Math.round((sample.timestamp - this.firstTimestamp) * SAMPLE_RATE);
+      this.sampleEnd = this.sampleStart + size;
+      if (this.left.length < size) this.left = new Float32Array(size);
+      sample.copyTo(this.left.subarray(0, size), { format: 'f32-planar', planeIndex: 0 });
+      this.isStereo = channels === CHANNELS;
+      if (this.isStereo) {
+        if (this.right.length < size) this.right = new Float32Array(size);
+        sample.copyTo(this.right.subarray(0, size), { format: 'f32-planar', planeIndex: 1 });
+      }
+      return true;
+    } finally {
+      sample.close();
+    }
+  }
+
+  async mix(left, right, batchStart, batchEnd) {
+    let cursor = Math.max(0, batchStart - this.start);
+    const limit = Math.min(batchEnd, this.end) - this.start;
+    const outputOffset = this.start - batchStart;
+    while (cursor < limit) {
+      if (this.sampleEnd <= cursor) {
+        if (!(await this.read())) return;
+        continue;
+      }
+      if (this.sampleStart >= limit) return;
+
+      const from = Math.max(cursor, this.sampleStart);
+      const to = Math.min(limit, this.sampleEnd);
+      const incomingRight = this.isStereo ? this.right : this.left;
+      for (let index = from; index < to; index++) {
+        let gain = 1;
+        if (index < this.fadeIn) gain = Math.sin(HALF_PI * index / (this.fadeIn - 1));
+        if (this.fadeOut && index >= this.fadeOutStart) {
+          gain *= Math.cos(HALF_PI * (index - this.fadeOutStart) / (this.fadeOut - 1));
+        }
+        const inputIndex = index - this.sampleStart;
+        const outputIndex = index + outputOffset;
+        left[outputIndex] += this.left[inputIndex] * gain;
+        right[outputIndex] += incomingRight[inputIndex] * gain;
+      }
+      cursor = to;
+    }
+  }
+
+  async close() {
+    if (!this.done) {
+      this.done = true;
+      await this.iterator.return();
+    }
+  }
+}
+
+export async function prepareHardwareAudio(media, clips) {
+  const audibleClips = clips.filter(({ audioTrack }) => audioTrack);
+  if (!audibleClips.length) return null;
+
+  const supported = await media.canEncodeAudio('aac', {
+    numberOfChannels: CHANNELS,
+    sampleRate: SAMPLE_RATE,
+    bitrate: BIT_RATE,
+  });
+  if (!supported) throw new Error('ブラウザの高速変換では AAC 音声を書き出せません。');
+
+  for (const { audioTrack } of audibleClips) {
+    const [sampleRate, channels, decodable] = await Promise.all([
+      audioTrack.getSampleRate(),
+      audioTrack.getNumberOfChannels(),
+      audioTrack.canDecode(),
+    ]);
+    if (!decodable || sampleRate !== SAMPLE_RATE || (channels !== 1 && channels !== CHANNELS)) {
+      throw new Error('高速書き出しに対応していない音声形式です。');
+    }
+  }
+
+  const source = new media.AudioSampleSource({ codec: 'aac', bitrate: BIT_RATE });
+  return {
+    source,
+    async write(timeline) {
+      const total = timeline.totalFrames * SAMPLES_PER_FRAME;
+      const active = new Set();
+      let nextClip = 0;
+      try {
+        for (let start = 0; start < total; start += BATCH_SAMPLES) {
+          const end = Math.min(start + BATCH_SAMPLES, total);
+          const count = end - start;
+          while (nextClip < clips.length && timeline.slots[nextClip].startFrame * SAMPLES_PER_FRAME < end) {
+            const clip = clips[nextClip];
+            const slot = timeline.slots[nextClip++];
+            if (clip.audioTrack) active.add(new ClipAudioReader(media, clip, slot));
+          }
+
+          const data = new Float32Array(count * CHANNELS);
+          const left = data.subarray(0, count);
+          const right = data.subarray(count);
+          // Sample positions come from the same frame grid as video. A late or missing track leaves silence.
+          for (const reader of active) {
+            await reader.mix(left, right, start, end);
+            if (reader.end <= end) {
+              active.delete(reader);
+              await reader.close();
+            }
+          }
+          for (let index = 0; index < data.length; index++) {
+            data[index] = Math.max(-1, Math.min(1, data[index]));
+          }
+
+          const audio = new media.AudioSample({
+            data,
+            format: 'f32-planar',
+            numberOfChannels: CHANNELS,
+            sampleRate: SAMPLE_RATE,
+            timestamp: start / SAMPLE_RATE,
+          });
+          try {
+            await source.add(audio);
+          } finally {
+            audio.close();
+          }
+        }
+        source.close();
+      } finally {
+        await Promise.allSettled(Array.from(active, (reader) => reader.close()));
+      }
+    },
+  };
+}

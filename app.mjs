@@ -1,6 +1,6 @@
 import { compareClips, getDroppedFiles, isVideoFile, readCaptureTime } from './clips.mjs';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=3';
-import { exportVideo } from './media-export.mjs?v=3';
+import { exportVideo } from './media-export.mjs?v=4';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
 } from './youtube.mjs';
