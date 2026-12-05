@@ -1,8 +1,8 @@
 import { prepareHardwareAudio } from './hardware-audio.mjs?v=3';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_SAMPLE_RATE, getVideoBitrate, planExportTimeline,
-  validateExportFrameRate, validateQualityProfile,
-} from './export-timeline.mjs?v=4';
+  usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
+} from './export-timeline.mjs?v=5';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
@@ -112,6 +112,7 @@ export async function renderHardwareVideo({
   qualityProfile = DEFAULT_QUALITY_PROFILE,
   onProgress = () => {},
   onFrameRate = () => {},
+  onVideoInfo = () => {},
   hardwareAcceleration = 'prefer-hardware',
 }) {
   validateExportFrameRate(requestedFrameRate);
@@ -158,8 +159,11 @@ export async function renderHardwareVideo({
       ? chooseExportFrameRate(clips.map((clip) => clip.frameRateEstimate))
       : requestedFrameRate;
     onFrameRate(frameRate);
+    const fixedBitrate = usesFixedVideoBitrate(height, frameRate, qualityProfile);
     const encoding = {
-      bitrate: getVideoBitrate(height, frameRate, qualityProfile), bitrateMode: 'variable', hardwareAcceleration,
+      bitrate: getVideoBitrate(height, frameRate, qualityProfile),
+      bitrateMode: fixedBitrate ? 'constant' : 'variable',
+      hardwareAcceleration,
       latencyMode: 'quality', keyFrameInterval: 0.5,
     };
     const fullCodecString = preferredAvcCodecString(height, frameRate);
@@ -183,7 +187,12 @@ export async function renderHardwareVideo({
       write({ position, data }) { file.write(position, data); },
     }), { chunked: true });
     output = new media.Output({ format: new media.Mp4OutputFormat({ fastStart: 'reserve' }), target });
-    const source = new media.CanvasSource(canvas, { codec: 'avc', ...encoding });
+    let videoBytes = 0;
+    const source = new media.CanvasSource(canvas, {
+      codec: 'avc',
+      ...encoding,
+      onEncodedPacket: (packet) => { videoBytes += packet.byteLength; },
+    });
     output.addVideoTrack(source, { frameRate, maximumPacketCount: timeline.totalFrames });
 
     const audio = await prepareHardwareAudio(media, clips);
@@ -203,6 +212,8 @@ export async function renderHardwareVideo({
     onProgress(0.98, 'MP4を作成中');
     await output.finalize();
     if (!file.size) throw new Error('The hardware exporter produced an empty MP4.');
+    const videoBitrate = Math.round(videoBytes * 8 * frameRate / timeline.totalFrames);
+    onVideoInfo({ videoBitrate, frameRate, method: 'hardware' });
     return file.toBlob();
   } catch (error) {
     await output?.cancel().catch(() => {});

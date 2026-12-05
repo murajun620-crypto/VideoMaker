@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chooseExportFrameRate, getVideoBitrate, planExportTimeline, validateExportFrameRate, validateQualityProfile,
+  chooseExportFrameRate, getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
 } from '../export-timeline.mjs';
 import { prepareHardwareAudio } from '../hardware-audio.mjs';
 import { exportVideo } from '../media-export.mjs';
@@ -35,6 +35,16 @@ test('output quality accepts high or YouTube only', async () => {
   for (const profile of ['high', 'youtube']) assert.doesNotThrow(() => validateQualityProfile(profile));
   for (const profile of ['auto', '', 1, null]) assert.throws(() => validateQualityProfile(profile));
   await assert.rejects(exportVideo({ clips: [{}], qualityProfile: 'other' }), /画質/);
+});
+
+test('the fixed 16 Mbps rate applies to high quality 1080p30 only', () => {
+  for (const height of [480, 720, 1080]) {
+    for (const fps of [30, 60]) {
+      assert.equal(usesFixedVideoBitrate(height, fps, 'high'), height === 1080 && fps === 30);
+      assert.equal(usesFixedVideoBitrate(height, fps, 'youtube'), false);
+    }
+  }
+  assert.equal(getVideoBitrate(1080, 30, 'high'), 16_000_000);
 });
 
 test('transition duration follows the output frame rate', () => {

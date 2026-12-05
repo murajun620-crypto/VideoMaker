@@ -1,7 +1,7 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo } from './media-export.mjs?v=10';
-import { getVideoBitrate } from './export-timeline.mjs?v=4';
+import { exportVideo } from './media-export.mjs?v=11';
+import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=5';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=6';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
@@ -105,7 +105,11 @@ function getOutputSettings() {
 
 function updateVideoBitrate() {
   const { resolution: height, frameRate: fps, qualityProfile: profile } = getOutputSettings();
-  const target = (rate) => `${getVideoBitrate(height, rate, profile) / 1_000_000} Mbps`;
+  const target = (rate) => {
+    const mbps = getVideoBitrate(height, rate, profile) / 1_000_000;
+    const fixed = usesFixedVideoBitrate(height, rate, profile);
+    return `${mbps} Mbps${fixed ? '（固定）' : ''}`;
+  };
   const rates = fps === 'auto' ? `30 fpsで${target(30)}、60 fpsで${target(60)}` : target(fps);
   byId('video-bitrate').textContent = `映像ビットレートの目安 ${rates}`;
 }
@@ -369,7 +373,7 @@ function updateEditorControls() {
 function markEdited() {
   if (result && !result.edited) {
     result.edited = true;
-    setNotice('export-message', `前回の書き出し · ${result.filename} · ${formatSize(result.blob.size)}`);
+    setNotice('export-message', `前回の書き出し · ${result.summary}`);
   }
 }
 
@@ -791,6 +795,8 @@ exportButton.addEventListener('click', async () => {
   exportController = new AbortController();
   updateEditorControls();
   const title = getTitle();
+  const output = getOutputSettings();
+  let videoInfo;
   if (previewingResult) showPreview(selection[0]);
   if (result) URL.revokeObjectURL(result.url);
   result = null;
@@ -807,8 +813,9 @@ exportButton.addEventListener('click', async () => {
   try {
     const blob = await exportVideo({
       clips: selection, ...title,
-      ...getOutputSettings(),
+      ...output,
       signal: exportController.signal,
+      onVideoInfo: (info) => { videoInfo = info; },
       onProgress: ({ progress, stage }) => {
         showProgress('export', progress);
         setNotice('export-message', stage);
@@ -816,13 +823,21 @@ exportButton.addEventListener('click', async () => {
     });
     const youtubeMetadata = createYouTubeMetadata(title);
     const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
-    result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata };
+    const { frameRate: fps, videoBitrate, method } = videoInfo ?? {};
+    const summary = [
+      filename,
+      formatSize(blob.size),
+      Number.isFinite(fps) && fps > 0 ? `${output.resolution}p・${fps} fps` : '',
+      Number.isFinite(videoBitrate) && videoBitrate > 0 ? `映像 ${(videoBitrate / 1_000_000).toFixed(1)} Mbps` : '',
+      method === 'hardware' ? 'GPU優先' : method === 'compatible' ? 'CPU互換' : '',
+    ].filter(Boolean).join(' · ');
+    result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata, summary };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {
       link.href = result.url;
       link.download = result.filename;
     }
     showProgress('export', 1);
-    setNotice('export-message', `書き出し完了 · ${filename} · ${formatSize(blob.size)}`);
+    setNotice('export-message', `書き出し完了 · ${summary}`);
     setResultButtons(true);
   } catch (error) {
     const cancelled = exportController.signal.aborted;

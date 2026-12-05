@@ -33,6 +33,10 @@ export function getVideoBitrate(height, frameRate, qualityProfile = DEFAULT_QUAL
   return multiplier * (highFrameRate ? 12_000_000 : 8_000_000);
 }
 
+export function usesFixedVideoBitrate(height, frameRate, qualityProfile) {
+  return height === 1080 && frameRate === 30 && qualityProfile === 'high';
+}
+
 export function planExportTimeline(frameCounts, transitionDuration, frameRate = EXPORT_FRAME_RATE) {
   const transitionFrames = Math.max(0, Math.round(Number(transitionDuration) * frameRate) || 0);
   const overlaps = frameCounts.slice(1).map((frames, index) =>

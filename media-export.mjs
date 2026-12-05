@@ -2,8 +2,8 @@ import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
-  getVideoBitrate, planExportTimeline, validateExportFrameRate, validateQualityProfile,
-} from './export-timeline.mjs?v=4';
+  getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
+} from './export-timeline.mjs?v=5';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const OUTPUT_PATH = '/output.mp4';
@@ -115,6 +115,7 @@ export async function exportVideo({
   encodingMode = 'auto',
   signal,
   onProgress = () => {},
+  onVideoInfo,
 }) {
   if (signal?.aborted) throw abortError(signal);
   if (!clips?.length) throw new Error('書き出す動画を選択してください。');
@@ -133,7 +134,7 @@ export async function exportVideo({
   const worker = new Worker(new URL(import.meta.url), { type: 'module', name: 'videomaker-export' });
   let cancel;
   try {
-    return await new Promise((resolve, reject) => {
+    const { blob, videoInfo } = await new Promise((resolve, reject) => {
       cancel = () => reject(abortError(signal));
       signal?.addEventListener('abort', cancel, { once: true });
       worker.addEventListener('error', (event) => {
@@ -143,13 +144,15 @@ export async function exportVideo({
       worker.addEventListener('message', ({ data }) => {
         if (data.type === 'progress') onProgress({ progress: data.progress, stage: data.stage });
         if (data.type === 'done') {
-          if (data.blob instanceof Blob && data.blob.size) resolve(data.blob);
+          if (data.blob instanceof Blob && data.blob.size) resolve(data);
           else reject(new Error('書き出したMP4を受け取れませんでした。'));
         }
         if (data.type === 'error') reject(new Error(data.message, { cause: data.detail }));
       });
       worker.postMessage({ files, width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile, encodingMode });
     });
+    if (videoInfo) onVideoInfo?.(videoInfo);
+    return blob;
   } finally {
     signal?.removeEventListener('abort', cancel);
     worker.terminate();
@@ -209,6 +212,14 @@ function makeCommand(clips, {
   width, height, overlay, titleDuration, transitionDuration, frameRate, qualityProfile = DEFAULT_QUALITY_PROFILE,
 }) {
   const samplesPerFrame = SAMPLE_RATE / frameRate;
+  const targetBitrate = getVideoBitrate(height, frameRate, qualityProfile);
+  const bitrate = String(targetBitrate);
+  const fixedBitrate = usesFixedVideoBitrate(height, frameRate, qualityProfile);
+  // Use a short, initially full VBV so short exports also stay near the target.
+  const rateControl = fixedBitrate
+    ? ['-b:v', bitrate, '-minrate', bitrate, '-maxrate', bitrate, '-bufsize', String(targetBitrate / 4),
+      '-x264-params', 'filler=1:vbv-init=1']
+    : ['-b:v', bitrate];
   const seconds = (frames) => (frames / frameRate).toFixed(6);
   const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const useFade = overlaps.some((frames) => frames > 0);
@@ -275,7 +286,7 @@ function makeCommand(clips, {
       '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filters.join(';'),
       '-map', video, '-map', audio, '-map_metadata', '-1', '-map_chapters', '-1',
       '-r', String(frameRate), '-c:v', 'libx264', '-preset', 'veryfast',
-      '-b:v', String(getVideoBitrate(height, frameRate, qualityProfile)),
+      ...rateControl,
       '-profile:v', 'high', '-bf', '2', '-g', String(frameRate / 2), '-pix_fmt', 'yuv420p',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
       '-c:a', 'aac', '-b:a', String(EXPORT_AUDIO_BITRATE), '-movflags', '+faststart', OUTPUT_PATH,
@@ -311,7 +322,7 @@ function mountFfmpegOutput(fs, output) {
   };
 }
 
-async function renderWithFfmpeg(options) {
+async function renderWithFfmpeg(options, onVideoInfo) {
   progress(0.01, '互換方式の変換エンジンを読み込み中');
   let engine;
   try {
@@ -366,6 +377,18 @@ async function renderWithFfmpeg(options) {
 
   progress(0.98, 'MP4を作成中');
   if (!output.size) throw new Error('作成したMP4が空です。素材を確認してください。');
+  let videoBitrate;
+  try {
+    engine.reset();
+    engine.ffprobe('-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=bit_rate',
+      '-of', 'json', '-o', PROBE_PATH, OUTPUT_PATH);
+    const { streams } = JSON.parse(engine.FS.readFile(PROBE_PATH, { encoding: 'utf8' }));
+    const bitrate = Number(streams?.[0]?.bit_rate);
+    if (Number.isFinite(bitrate) && bitrate > 0) videoBitrate = bitrate;
+  } catch {
+    // The completed file is usable even when FFprobe can't report the average rate.
+  }
+  onVideoInfo({ videoBitrate, frameRate, method: 'compatible' });
   return output.toBlob();
 }
 
@@ -375,28 +398,39 @@ async function renderInWorker(options) {
   validateExportFrameRate(frameRate);
   validateQualityProfile(qualityProfile);
   let blob;
+  let videoInfo;
+  const onVideoInfo = (info) => { videoInfo = info; };
   if (options.encodingMode !== 'compatible' && typeof VideoEncoder === 'function'
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=7');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=8');
       blob = await renderHardwareVideo({
         ...options,
         frameRate,
         qualityProfile,
+        onVideoInfo,
         onFrameRate: (selectedFrameRate) => { frameRate = selectedFrameRate; },
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),
       });
       if (!blob.size) throw new Error('書き出したMP4が空です。');
+      if (usesFixedVideoBitrate(options.height, frameRate, qualityProfile)) {
+        const target = getVideoBitrate(options.height, frameRate, qualityProfile);
+        const actual = videoInfo?.videoBitrate;
+        if (!Number.isFinite(actual) || Math.abs(actual - target) > target * 0.1) {
+          blob = undefined;
+          progress(0, 'GPUで16 Mbpsに近づけられないため、互換方式で書き出し直します');
+        }
+      }
     } catch {
       blob = undefined;
       progress(0, 'ハードウェア支援を利用できないため、互換方式に切り替えます');
     }
   }
 
-  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile });
+  blob ??= await renderWithFfmpeg({ ...options, frameRate, qualityProfile }, onVideoInfo);
   progress(1, '書き出し完了');
-  self.postMessage({ type: 'done', blob });
+  self.postMessage({ type: 'done', blob, videoInfo });
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
