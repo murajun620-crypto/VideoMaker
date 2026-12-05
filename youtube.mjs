@@ -1,7 +1,5 @@
 const IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client';
-const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
-const CHANNEL_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
-const PLAYLIST_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+const CHANNEL_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
 const UPLOAD_ORIGINS = ['https://www.googleapis.com', 'https://youtube.googleapis.com'];
 const AUTHORIZATION_TIMEOUT = 90_000;
@@ -49,7 +47,7 @@ export function loadYouTubeIdentity() {
 }
 
 // Trigger this from a click after loadYouTubeIdentity has finished, while the popup can open.
-export function requestYouTubeAccess(clientId, { signal, channel = false, playlists = false } = {}) {
+export function requestYouTubeAccess(clientId, { signal } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = clientId?.trim();
@@ -58,9 +56,6 @@ export function requestYouTubeAccess(clientId, { signal, channel = false, playli
     }
     const identity = identityClient();
     if (!identity) throw new Error('Google の認証を読み込んでいます。少し待ってからお試しください。');
-
-    const scopes = playlists ? [PLAYLIST_SCOPE] : [UPLOAD_SCOPE];
-    if (channel && !playlists) scopes.push(CHANNEL_SCOPE);
 
     let settled = false;
     const abort = () => finish(signal.reason ?? new DOMException('中止しました。', 'AbortError'));
@@ -81,7 +76,7 @@ export function requestYouTubeAccess(clientId, { signal, channel = false, playli
     try {
       const client = identity.initTokenClient({
         client_id: id,
-        scope: scopes.join(' '),
+        scope: CHANNEL_SCOPE,
         include_granted_scopes: false,
         callback: (response) => {
           if (settled) return;
@@ -97,7 +92,7 @@ export function requestYouTubeAccess(clientId, { signal, channel = false, playli
             finish(new Error('Google の認証は許可されませんでした。認証画面でテストユーザーだけが利用できると表示された場合は、「アプリから直接アップロードする設定」の手順でアカウントを登録してください。'));
             return;
           }
-          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, ...scopes)) {
+          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, CHANNEL_SCOPE)) {
             finish(new Error('この操作に必要な YouTube へのアクセスが許可されませんでした。'));
             return;
           }
