@@ -1,5 +1,7 @@
 const IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client';
 const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+const CHANNEL_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+const PLAYLIST_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
 const UPLOAD_ORIGINS = ['https://www.googleapis.com', 'https://youtube.googleapis.com'];
 const AUTHORIZATION_TIMEOUT = 90_000;
@@ -47,7 +49,7 @@ export function loadYouTubeIdentity() {
 }
 
 // Trigger this from a click after loadYouTubeIdentity has finished, while the popup can open.
-export function requestYouTubeAccess(clientId, { signal } = {}) {
+export function requestYouTubeAccess(clientId, { signal, channel = false, playlists = false } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = clientId?.trim();
@@ -56,6 +58,9 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
     }
     const identity = identityClient();
     if (!identity) throw new Error('Google の認証を読み込んでいます。少し待ってからお試しください。');
+
+    const scopes = playlists ? [PLAYLIST_SCOPE] : [UPLOAD_SCOPE];
+    if (channel && !playlists) scopes.push(CHANNEL_SCOPE);
 
     let settled = false;
     const abort = () => finish(signal.reason ?? new DOMException('中止しました。', 'AbortError'));
@@ -76,7 +81,7 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
     try {
       const client = identity.initTokenClient({
         client_id: id,
-        scope: UPLOAD_SCOPE,
+        scope: scopes.join(' '),
         include_granted_scopes: false,
         callback: (response) => {
           if (settled) return;
@@ -92,8 +97,8 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
             finish(new Error('Google の認証は許可されませんでした。認証画面でテストユーザーだけが利用できると表示された場合は、「アプリから直接アップロードする設定」の手順でアカウントを登録してください。'));
             return;
           }
-          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, UPLOAD_SCOPE)) {
-            finish(new Error('アップロードに必要な YouTube へのアクセスが許可されませんでした。'));
+          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, ...scopes)) {
+            finish(new Error('この操作に必要な YouTube へのアクセスが許可されませんでした。'));
             return;
           }
           finish(null, response.access_token);
@@ -182,13 +187,72 @@ function uploadError(response) {
   const { status } = response;
   const reason = readResponse(response)?.error?.errors?.[0]?.reason;
   if (!status) return new Error('YouTube と通信できませんでした。接続を確認してください。');
-  if (status === 401) return new Error('Google の認証が切れました。もう一度認証してアップロードしてください。');
+  if (status === 401) return Object.assign(new Error('Google の認証が切れました。投稿先のチャンネルを選び直してください。'), { status });
   if (reason === 'uploadLimitExceeded') return new Error('この YouTube チャンネルのアップロード上限に達しました。');
   if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') return new Error('YouTube API の利用上限に達しました。');
   if (reason === 'youtubeSignupRequired' || reason === 'channelNotFound') return new Error('選択した Google アカウントに YouTube チャンネルが見つかりません。');
   if (reason === 'accessNotConfigured' || reason === 'insufficientPermissions') return new Error('YouTube Data API の有効化と Google の認証設定を確認してください。');
   if (status === 404 || status === 410) return new Error('YouTube のアップロードセッションが終了しました。もう一度アップロードしてください。');
   return new Error(`YouTube にアップロードできませんでした（HTTP ${status}）。`);
+}
+
+async function youtubeData(resource, params, accessToken, signal, body) {
+  const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
+  url.search = new URLSearchParams(params).toString();
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await request(body ? 'POST' : 'GET', url, { headers, body: body && JSON.stringify(body), signal });
+  const data = readResponse(response);
+  if (response.status >= 200 && response.status < 300 && data) return data;
+  const reason = data?.error?.errors?.[0]?.reason;
+  let message = 'YouTubeのデータを取得・更新できませんでした。';
+  if (!response.status) message = 'YouTubeと通信できませんでした。接続を確認してください。';
+  else if (response.status === 401) message = 'Googleの認証が切れました。同じチャンネルで再認証してください。';
+  else if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') message = 'YouTube APIの利用上限に達しました。';
+  else if (reason === 'playlistContainsMaximumNumberOfVideos') message = '再生リストの動画数が上限に達しています。';
+  else if (response.status === 403) message = 'この操作が許可されませんでした。チャンネルとGoogleの許可内容を確認してください。';
+  else if (response.status === 404) message = '対象の動画または再生リストが見つかりませんでした。';
+  throw Object.assign(new Error(message), { status: response.status });
+}
+
+export async function getYouTubeChannel({ accessToken, signal }) {
+  const data = await youtubeData('channels', {
+    part: 'snippet', mine: 'true', maxResults: '2', fields: 'nextPageToken,items(id,snippet(title,customUrl))',
+  }, accessToken, signal);
+  if (!data.items?.length) throw new Error('このアカウントのYouTubeチャンネルが見つかりません。Googleで投稿先を選び直してください。');
+  const [item] = data.items;
+  if (data.items.length !== 1 || data.nextPageToken || !item.id || !item.snippet?.title) {
+    throw new Error('投稿先のチャンネルを特定できませんでした。Googleで使用するチャンネルを選び直してください。');
+  }
+  const slug = item.snippet.customUrl || '';
+  return { id: item.id, title: item.snippet.title, handle: slug.startsWith('@') ? slug : '' };
+}
+
+export async function listYouTubePlaylists({ accessToken, signal }) {
+  const params = { part: 'snippet', mine: 'true', maxResults: '50', fields: 'nextPageToken,items(id,snippet/title)' };
+  const playlists = new Map();
+  const pages = new Set();
+  for (;;) {
+    const page = await youtubeData('playlists', params, accessToken, signal);
+    for (const item of page.items ?? []) {
+      if (item.id && item.snippet?.title) playlists.set(item.id, { id: item.id, title: item.snippet.title });
+    }
+    if (!page.nextPageToken) return [...playlists.values()];
+    if (pages.has(page.nextPageToken)) throw new Error('再生リストの続きが取得できませんでした。読み込み直してください。');
+    pages.add(page.nextPageToken);
+    params.pageToken = page.nextPageToken;
+  }
+}
+
+export async function addVideoToPlaylist({ accessToken, playlistId, videoId, signal, checkExisting = false }) {
+  if (checkExisting) {
+    // The server may have committed the earlier insert even if its response was lost.
+    const page = await youtubeData('playlistItems', { part: 'id', playlistId, videoId, maxResults: '1' }, accessToken, signal);
+    if (page.items?.length) return;
+  }
+  await youtubeData('playlistItems', { part: 'snippet' }, accessToken, signal, {
+    snippet: { playlistId, resourceId: { kind: 'youtube#video', videoId } },
+  });
 }
 
 function waitForRetry(milliseconds, signal) {

@@ -6,11 +6,11 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.0.3">
+  <meta name="matchcut-version" content="1.1.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=5">
-  <script type="module" src="./app.mjs?v=8"></script>
+  <script type="module" src="./app.mjs?v=9"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -206,19 +206,32 @@
             <label class="field"><span>公開設定</span><select id="youtube-privacy"><option value="private" selected>非公開</option><option value="unlisted">限定公開</option><option value="public">公開</option></select></label>
             <label class="field"><span>子ども向け動画</span><select id="youtube-audience"><option value="no" selected>いいえ</option><option value="yes">はい</option></select></label>
           </div>
-          <div class="progress-row" id="upload-progress-row" hidden><progress id="upload-progress" max="1" value="0" aria-label="YouTubeアップロードの進捗"></progress><span id="upload-percent">0%</span></div>
-          <p id="upload-message" class="notice" role="status" hidden></p>
-          <a id="youtube-result" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer" hidden>YouTubeで動画を開く</a>
           <label class="check-label youtube-consent"><input id="youtube-consent" type="checkbox" required><span><a href="./privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a>と<a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>に同意する</span></label>
-          <p class="youtube-policy">アップロードを実行すると、動画が <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>（コミュニティ ガイドラインを含む）に準拠していることを表明したことになります。他者の著作権やプライバシーを侵害しないでください。</p>
-          <div class="result-actions">
-            <button id="youtube-submit" class="button button-primary" type="submit" disabled>Googleで認証してアップロード</button>
-            <button id="cancel-upload" class="button button-secondary" type="button" hidden>キャンセル</button>
+          <div class="youtube-metadata-field">
+            <label class="field"><span>投稿チャンネル</span><select id="youtube-channel" disabled><option value="">選択してください</option></select></label>
+            <button id="connect-youtube-channel" class="button button-secondary" type="button" disabled>Googleでチャンネルを選択</button>
           </div>
+          <p id="youtube-channel-message" class="notice" role="status" hidden></p>
+          <div class="youtube-metadata-field">
+            <label class="field"><span>再生リスト（任意）</span><select id="youtube-playlist" disabled><option value="">指定なし</option></select></label>
+            <button id="load-youtube-playlists" class="button button-secondary" type="button" disabled>再生リストを読み込む</button>
+          </div>
+          <p class="youtube-policy">再生リストに追加する場合は、Googleで追加の権限を許可してください。</p>
+          <p id="youtube-playlist-message" class="notice" role="status" hidden></p>
+          <div class="progress-row" id="upload-progress-row" hidden><progress id="upload-progress" max="1" value="0" aria-label="YouTubeアップロードの進捗"></progress><span id="upload-percent">0%</span></div>
+          <p class="youtube-policy">アップロードを実行すると、動画が <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>（コミュニティ ガイドラインを含む）に準拠していることを表明したことになります。他者の著作権やプライバシーを侵害しないでください。</p>
+          <div class="result-actions"><button id="youtube-submit" class="button button-primary" type="submit" disabled>アップロード</button></div>
+        </div>
+        <p id="upload-message" class="notice" role="status" hidden></p>
+        <a id="youtube-result" class="button button-secondary" target="_blank" rel="noopener noreferrer" hidden>YouTube Studioでコンテンツを開く</a>
+        <p id="youtube-playlist-result-message" class="notice" role="status" hidden></p>
+        <div class="result-actions" id="youtube-follow-up" hidden>
+          <button id="retry-youtube-playlist" class="button button-secondary" type="button" hidden>再生リストへの追加を再試行</button>
+          <button id="cancel-upload" class="button button-secondary" type="button" hidden>キャンセル</button>
         </div>
       </form>
       <p class="youtube-policy">直接アップロードでは、書き出した動画と入力内容を YouTube に送信します。</p>
-      <div class="result-actions"><button id="revoke-youtube" class="button button-secondary" type="button" hidden>YouTube連携を解除</button><a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer">Googleアカウントで接続を管理</a></div>
+      <div class="result-actions"><button id="revoke-youtube" class="button button-secondary" type="button" hidden>選択中のチャンネルの連携を解除</button><a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer">Googleアカウントで接続を管理</a></div>
     </div>
   </dialog>
 </body>

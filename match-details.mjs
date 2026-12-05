@@ -65,7 +65,7 @@ function joinWithin(first, second, separator, limit) {
   return `${shorten(first, firstLimit)}${separator}${shorten(second, available - firstLimit)}`;
 }
 
-export function createYouTubeMetadata({ title = '', round = '', team = '', opponent = '' }) {
+export function createYouTubeMetadata({ title = '', date = '', round = '', team = '', opponent = '' }) {
   const [event, stage, home, away] = [title, round, team, opponent].map(youtubeText);
   const matchup = formatMatchup({ team: home, opponent: away });
   const headline = [event, stage].filter(Boolean).join(' ');
@@ -73,7 +73,13 @@ export function createYouTubeMetadata({ title = '', round = '', team = '', oppon
   const match = home && away ? joinWithin(home, away, ' vs ', matchLimit) : shorten(matchup, matchLimit);
   const headlineLimit = match ? 99 - [...match].length : 100;
   const heading = headline ? joinWithin(event, stage, ' ', headlineLimit) : '';
-  const description = [['大会名', event], ['ラウンド', stage], ['チーム', home], ['対戦相手', away]]
+  const description = [
+    ['大会名', event],
+    ['試合日', formatMatchDate(date)],
+    ['ラウンド', stage],
+    ['チーム', home],
+    ['対戦相手', away],
+  ]
     .filter(([, value]) => value)
     .map(([label, value]) => `${label}：${value}`)
     .join('\n');
