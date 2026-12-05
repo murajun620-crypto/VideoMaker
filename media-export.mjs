@@ -232,10 +232,12 @@ function makeCommand(clips, {
   const { slots, overlaps, totalFrames } = planExportTimeline(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const useFade = overlaps.some((frames) => frames > 0);
   const workingFormat = useFade ? 'yuv444p' : 'yuv420p';
-  // The graph can hold all its decoders open. Reserve the parallel work for x264.
+  // The graph can hold all its decoders open, so keep each decoder single-threaded.
   const inputThreads = parallel ? ['-threads:v', '1'] : [];
   const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
-  const filterThreads = parallel ? ['-filter_complex_threads', '1'] : [];
+  // HDR tone mapping supports slice threading. Keep it within the wider CPU budget.
+  const filterThreadCount = threads >= 8 && clips.some(({ hdr }) => hdr) ? 4 : 1;
+  const filterThreads = parallel ? ['-filter_complex_threads', String(filterThreadCount)] : [];
   const encoderThreads = parallel ? ['-threads:v', String(threads)] : [];
   const filters = [];
   const scaleFlags = qualityProfile === 'high' ? ':flags=lanczos' : '';
@@ -337,8 +339,10 @@ function mountFfmpegOutput(fs, output) {
 
 function getParallelThreadCount() {
   if (!self.crossOriginIsolated || typeof SharedArrayBuffer !== 'function') return 1;
-  const cores = navigator.hardwareConcurrency;
-  return cores >= 2 ? Math.min(4, Math.max(2, cores - 1)) : 1;
+  const logicalProcessors = navigator.hardwareConcurrency;
+  // Reserve capacity for decoding, filters, x264 lookahead and the editor.
+  if (logicalProcessors >= 16) return 8;
+  return logicalProcessors >= 2 ? Math.min(4, Math.max(2, logicalProcessors - 1)) : 1;
 }
 
 async function loadParallelFfmpeg() {
@@ -392,17 +396,22 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   progress(0.01, fallbackMessage || '互換方式の変換エンジンを読み込み中');
   const parallelThreads = getParallelThreadCount();
   const overlayBytes = options.overlay ? new Uint8Array(await options.overlay.arrayBuffer()) : null;
-  let parallelError;
+  const parallelErrors = [];
   if (parallelThreads > 1) {
     progress(0.02, 'CPU並列処理の変換エンジンを読み込み中');
-    let parallel;
-    try {
-      parallel = await loadParallelFfmpeg();
-      return renderWithFfmpegEngine(parallel.engine, options, onVideoInfo, parallelThreads, overlayBytes);
-    } catch (error) {
-      parallelError = error;
-    } finally {
-      parallel?.dispose();
+    for (const threads of parallelThreads > 4 ? [parallelThreads, 4] : [parallelThreads]) {
+      let parallel;
+      try {
+        parallel = await loadParallelFfmpeg();
+        return renderWithFfmpegEngine(parallel.engine, options, onVideoInfo, threads, overlayBytes);
+      } catch (error) {
+        parallelErrors.push(error);
+        // A core startup failure cannot be fixed by changing the encoder thread count.
+        if (!parallel) break;
+      } finally {
+        parallel?.dispose();
+      }
+      if (threads > 4) progress(0.02, `CPU並列 ${threads}スレッドで続けられないため、4スレッドで再試行します`);
     }
     progress(0.03, 'CPU並列処理を利用できないため、通常の互換方式に切り替えます');
   }
@@ -418,8 +427,8 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
     }
     return renderWithFfmpegEngine(engine, options, onVideoInfo, 1, overlayBytes);
   } catch (error) {
-    if (!parallelError) throw error;
-    const failures = [parallelError, error];
+    if (!parallelErrors.length) throw error;
+    const failures = [...parallelErrors, error];
     const detail = failures.map((failure) => [String(failure), failure?.cause].filter(Boolean).join('\n')).join('\n');
     throw new Error(error.message, { cause: new AggregateError(failures, detail) });
   }
