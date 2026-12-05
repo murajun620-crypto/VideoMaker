@@ -6,10 +6,10 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.6.3">
+  <meta name="matchcut-version" content="1.6.4">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=9">
+  <link rel="stylesheet" href="./styles.css?v=10">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
   <script type="module" src="./app.mjs?v=22"></script>
 </head>
@@ -62,6 +62,23 @@
           <h2 id="preview-heading"><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg>プレビュー</h2>
           <span id="aspect-label" class="subtle-chip">16:9</span>
         </header>
+        <div class="preview-import">
+          <div id="drop-zone" class="drop-zone">
+            <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-files"/></svg></span>
+            <div class="drop-copy">
+              <p><strong id="drop-heading">動画やフォルダをドラッグ＆ドロップ</strong></p>
+              <p>MOV・MP4・M4V</p>
+            </div>
+            <div class="drop-actions">
+              <button id="add-folder" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>フォルダを選ぶ</button>
+              <button id="add-files" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-files"/></svg>動画を選ぶ</button>
+            </div>
+          </div>
+          <input id="file-picker" type="file" accept="video/quicktime,video/mp4,.mov,.mp4,.m4v" multiple hidden>
+          <input id="folder-picker" type="file" webkitdirectory multiple hidden>
+          <p id="relink-message" class="notice" hidden></p>
+          <p id="import-message" class="notice" role="status" hidden></p>
+        </div>
         <div id="preview-frame" class="preview-frame">
           <video id="preview-video" playsinline preload="metadata" controls hidden></video>
           <div id="preview-placeholder" class="preview-placeholder">
@@ -113,38 +130,21 @@
         <div class="media-title"><h2 id="media-heading"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg>動画素材</h2><span id="clip-count" class="count-chip">0件</span></div>
         <div class="sort-label"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>撮影時刻が早い順</div>
       </header>
-      <div class="media-body">
-        <div id="drop-zone" class="drop-zone">
-          <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-files"/></svg></span>
-          <div class="drop-copy">
-            <p><strong id="drop-heading">動画やフォルダをドラッグ＆ドロップ</strong></p>
-            <p>MOV・MP4・M4V</p>
+      <input id="relink-picker" type="file" accept="video/*,.mov,.mp4,.m4v,.webm" hidden>
+      <div id="clip-list-panel" class="media-body" hidden>
+        <div class="clip-list-toolbar">
+          <div class="clip-selection-actions">
+            <label class="check-label"><input id="select-all" type="checkbox">すべて選択</label>
+            <button id="clear-selection" class="button button-secondary" type="button">選択を解除</button>
           </div>
-          <div class="drop-actions">
-            <button id="add-folder" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>フォルダを選ぶ</button>
-            <button id="add-files" class="button button-secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-files"/></svg>動画を選ぶ</button>
-          </div>
+          <span id="selected-count" class="selection-count" aria-live="polite"></span>
         </div>
-        <input id="file-picker" type="file" accept="video/quicktime,video/mp4,.mov,.mp4,.m4v" multiple hidden>
-        <input id="folder-picker" type="file" webkitdirectory multiple hidden>
-        <input id="relink-picker" type="file" accept="video/*,.mov,.mp4,.m4v,.webm" hidden>
-        <p id="relink-message" class="notice" hidden></p>
-        <p id="import-message" class="notice" role="status" hidden></p>
-        <div id="clip-list-panel" class="clip-list-panel" hidden>
-          <div class="clip-list-toolbar">
-            <div class="clip-selection-actions">
-              <label class="check-label"><input id="select-all" type="checkbox">すべて選択</label>
-              <button id="clear-selection" class="button button-secondary" type="button">選択を解除</button>
-            </div>
-            <span id="selected-count" class="selection-count" aria-live="polite"></span>
-          </div>
-          <div class="clip-group-settings">
-            <label for="group-gap-minutes">試合を分ける間隔（分）</label>
-            <input id="group-gap-minutes" type="number" min="1" step="1" value="20" inputmode="numeric">
-            <button id="reset-clip-groups" class="button button-secondary" type="button" hidden>自動の区切りに戻す</button>
-          </div>
-          <ol id="clip-list" class="clip-list"></ol>
+        <div class="clip-group-settings">
+          <label for="group-gap-minutes">試合を分ける間隔（分）</label>
+          <input id="group-gap-minutes" type="number" min="1" step="1" value="20" inputmode="numeric">
+          <button id="reset-clip-groups" class="button button-secondary" type="button" hidden>自動の区切りに戻す</button>
         </div>
+        <ol id="clip-list" class="clip-list"></ol>
       </div>
     </section>
 
