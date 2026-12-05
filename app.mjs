@@ -1,11 +1,11 @@
 import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=2';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=3';
-import { exportVideo } from './media-export.mjs?v=5';
+import { exportVideo } from './media-export.mjs?v=6';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=2';
 import { setupUpdateCheck } from './update.mjs';
 import {
   loadYouTubeIdentity, requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
-} from './youtube.mjs';
+} from './youtube.mjs?v=2';
 
 const byId = (id) => document.getElementById(id);
 const clipList = byId('clip-list');
@@ -841,14 +841,19 @@ youtubeForm.addEventListener('submit', async (event) => {
 
   uploadController = new AbortController();
   const { signal } = uploadController;
+  const { blob } = result;
+  let uploading = false;
   updateYoutubeControls();
-  setNotice('upload-message', 'Googleでの認証を待っています…');
+  setNotice('upload-message', 'Googleでの認証を待っています… 画面が進まない場合はキャンセルできます。');
   try {
-    youtubeToken = await requestYouTubeAccess(youtubeClient.value.trim(), { signal });
+    const accessToken = await requestYouTubeAccess(youtubeClient.value.trim(), { signal });
+    signal.throwIfAborted();
+    youtubeToken = accessToken;
+    uploading = true;
     byId('upload-progress-row').hidden = false;
     setNotice('upload-message', 'YouTubeにアップロード中…');
     const uploaded = await uploadToYouTube({
-      ...request, blob: result.blob, accessToken: youtubeToken, signal,
+      ...request, blob, accessToken, signal,
       onProgress: (progress) => showProgress('upload', progress),
     });
     const link = byId('youtube-result');
@@ -856,8 +861,14 @@ youtubeForm.addEventListener('submit', async (event) => {
     link.hidden = false;
     setNotice('upload-message', `アップロード完了 · ${privacyLabels[uploaded.privacy] || uploaded.privacy}`);
   } catch (error) {
-    const cancelled = signal.aborted || error.name === 'AbortError';
-    setNotice('upload-message', cancelled ? 'アップロードをキャンセルしました。' : error.message, !cancelled);
+    if (signal.aborted) {
+      const message = uploading
+        ? 'アップロードをキャンセルしました。'
+        : 'Googleの認証待ちをキャンセルしました。認証画面が開いている場合は閉じてください。';
+      setNotice('upload-message', message);
+    } else {
+      setNotice('upload-message', error.message, error.name !== 'AbortError');
+    }
   } finally {
     uploadController = null;
     byId('upload-progress-row').hidden = true;

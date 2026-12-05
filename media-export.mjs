@@ -298,7 +298,7 @@ async function renderInWorker(options) {
     && typeof VideoDecoder === 'function' && typeof OffscreenCanvas === 'function') {
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=3');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=4');
       const data = await renderHardwareVideo({
         ...options,
         onProgress: (fraction, stage) => progress(0.04 + 0.93 * fraction, stage),

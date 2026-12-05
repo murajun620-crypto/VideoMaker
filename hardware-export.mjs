@@ -23,9 +23,14 @@ async function drawFrame(stream, context) {
   const { value: sample } = await stream.iterator.next();
   if (!sample) throw new Error('A video frame was unavailable for hardware export.');
   try {
+    const { width, height } = context.canvas;
     context.fillStyle = '#000';
-    context.fillRect(0, 0, context.canvas.width, context.canvas.height);
+    context.fillRect(0, 0, width, height);
     sample.drawWithFit(context, { fit: 'contain' });
+    if (stream.codec === 'hevc') {
+      // Flush the draw before releasing a decoder surface the browser can reuse.
+      context.getImageData(Math.floor(width / 2), Math.floor(height / 2), 1, 1);
+    }
   } finally {
     sample.close();
   }
@@ -36,7 +41,7 @@ async function renderFrames({
 }) {
   const { width, height } = context.canvas;
   const scratch = timeline.overlaps.some((overlap) => overlap > 0) ? new OffscreenCanvas(width, height) : null;
-  const scratchContext = scratch?.getContext('2d', { alpha: false });
+  const scratchContext = scratch?.getContext('2d', { alpha: false, willReadFrequently: false });
   if (scratch && !scratchContext) throw new Error('A canvas for the dissolve could not be created.');
 
   const active = [];
@@ -57,7 +62,7 @@ async function renderFrames({
         const slot = slots[nextClip];
         const sink = new media.VideoSampleSink(clip.track, { hardwareAcceleration });
         const iterator = sink.samplesAtTimestamps(sourceTimestamps(clip, slot.frames, frameRate));
-        active.push({ slot, iterator });
+        active.push({ slot, iterator, codec: clip.codec });
         nextClip++;
       }
 
@@ -123,9 +128,8 @@ export async function renderHardwareVideo({
         track.getCodec(), track.hasHighDynamicRange(), track.getColorSpace(), track.getDecoderConfig(),
         track.getFirstTimestamp(), track.computeDuration(), input.getPrimaryAudioTrack(), track.computeFrameRateMetrics(),
       ]);
-      // The browser's HEVC hardware path can reorder pictures, so HEVC uses the compatibility renderer.
-      if (codec !== 'avc' || hdr || color.transfer === 'pq' || color.transfer === 'hlg') {
-        throw new Error('The hardware path requires SDR H.264 video.');
+      if ((codec !== 'avc' && codec !== 'hevc') || hdr || color.transfer === 'pq' || color.transfer === 'hlg') {
+        throw new Error('The hardware path requires SDR H.264 or HEVC video.');
       }
       if (!config || !(await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration })).supported) {
         throw new Error('One of the clips cannot be decoded with the requested hardware settings.');
@@ -136,7 +140,7 @@ export async function renderHardwareVideo({
         throw new Error('One of the clips has no usable presentation duration.');
       }
       const frameRateEstimate = rate.bestGuessFrameRate || rate.averageFrameRate;
-      clips.push({ track, audioTrack, firstTimestamp, endTimestamp, frameRateEstimate });
+      clips.push({ track, codec, audioTrack, firstTimestamp, endTimestamp, frameRateEstimate });
     }
 
     const frameRate = chooseExportFrameRate(clips.map((clip) => clip.frameRateEstimate));
@@ -148,7 +152,7 @@ export async function renderHardwareVideo({
     const frameCounts = clips.map((clip) => Math.max(1, Math.round((clip.endTimestamp - clip.firstTimestamp) * frameRate)));
     const timeline = planExportTimeline(frameCounts, transitionDuration, frameRate);
     const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d', { alpha: false });
+    const context = canvas.getContext('2d', { alpha: false, willReadFrequently: false });
     if (!context) throw new Error('The hardware export canvas could not be created.');
     if (overlay) overlayImage = await createImageBitmap(overlay);
 

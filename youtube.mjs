@@ -2,6 +2,7 @@ const IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client';
 const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
 const UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/youtube/v3/videos';
 const UPLOAD_ORIGINS = ['https://www.googleapis.com', 'https://youtube.googleapis.com'];
+const AUTHORIZATION_TIMEOUT = 90_000;
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const RETRY_LIMIT = 5;
 const PRIVACY_VALUES = ['private', 'unlisted', 'public'];
@@ -56,12 +57,20 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
     const identity = identityClient();
     if (!identity) throw new Error('Google の認証を読み込んでいます。少し待ってからお試しください。');
 
+    let settled = false;
     const abort = () => finish(signal.reason ?? new DOMException('中止しました。', 'AbortError'));
     const finish = (error, accessToken) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
       signal?.removeEventListener('abort', abort);
       if (error) reject(error);
       else resolve(accessToken);
     };
+    const timeout = setTimeout(() => finish(new DOMException(
+      'Google の認証画面から応答がありませんでした。白い画面が開いている場合は閉じて再試行するか、YouTube Studio から投稿してください。',
+      'TimeoutError',
+    )), AUTHORIZATION_TIMEOUT);
 
     signal?.addEventListener('abort', abort, { once: true });
     try {
@@ -70,18 +79,32 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
         scope: UPLOAD_SCOPE,
         include_granted_scopes: false,
         callback: (response) => {
-          if (response.error || !response.access_token || !identity.hasGrantedAllScopes(response, UPLOAD_SCOPE)) {
+          if (settled) return;
+          if (response?.error === 'origin_mismatch') {
+            finish(new Error('Google Cloud の「承認済みの JavaScript 生成元」に、このページのオリジンを登録してください。'));
+            return;
+          }
+          if (response?.error === 'admin_policy_enforced') {
+            finish(new Error('Google アカウントの管理ポリシーでこの連携が制限されています。管理者に確認するか、YouTube Studio から投稿してください。'));
+            return;
+          }
+          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, UPLOAD_SCOPE)) {
             finish(new Error('アップロードに必要な YouTube へのアクセスが許可されませんでした。'));
             return;
           }
           finish(null, response.access_token);
         },
-        error_callback: ({ type }) => {
-          if (type === 'popup_closed') {
+        error_callback: (error) => {
+          if (settled) return;
+          if (error?.type === 'popup_closed') {
             finish(new DOMException('Google の認証画面を閉じました。', 'AbortError'));
             return;
           }
-          finish(new Error('Google の認証画面を開けませんでした。ポップアップの設定を確認してください。'));
+          if (error?.type === 'popup_failed_to_open') {
+            finish(new Error('Google の認証画面を開けませんでした。ポップアップの設定を確認するか、YouTube Studio から投稿してください。'));
+            return;
+          }
+          finish(new Error('Google の認証を続けられませんでした。画面を閉じて再試行するか、YouTube Studio から投稿してください。'));
         },
       });
       client.requestAccessToken({ prompt: 'select_account' });
