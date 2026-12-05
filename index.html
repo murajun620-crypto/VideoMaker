@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.3.0">
+  <meta name="matchcut-version" content="1.4.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=7">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=13"></script>
+  <script type="module" src="./app.mjs?v=14"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -156,10 +156,11 @@
         <p id="batch-empty" class="notice">試合の素材を選び、テロップと書き出し方式を決めてから追加してください。</p>
         <ol id="batch-list" class="batch-list" aria-label="処理する試合" hidden></ol>
         <div id="batch-actions" class="result-actions" hidden>
-          <button id="batch-start" class="button button-primary" type="button">一括書き出し・投稿を開始</button>
+          <button id="batch-start" class="button button-primary" type="button">一括書き出し・保存・投稿を開始</button>
           <button id="batch-pause" class="button button-secondary" type="button" hidden>一時停止</button>
           <span id="batch-count" class="selection-count" role="status"></span>
         </div>
+        <p id="batch-download-note" class="notice" hidden>各試合のMP4をブラウザのダウンロード先に保存します。複数ファイルのダウンロードを求められた場合は許可してください。</p>
         <p id="batch-tab-note" class="notice" hidden>ページを再読み込みするとキューは消えます。投稿が終わるまでこのタブを開いてください。</p>
       </div>
     </section>
@@ -243,9 +244,9 @@
           <p id="youtube-channel-message" class="notice" role="status" hidden></p>
           <div class="youtube-metadata-field">
             <label class="field"><span>再生リスト（任意）</span><select id="youtube-playlist" disabled><option value="">指定なし</option></select></label>
-            <button id="load-youtube-playlists" class="button button-secondary" type="button" disabled>再生リストを読み込む</button>
+            <button id="load-youtube-playlists" class="button button-secondary" type="button" disabled>再生リストを読み込み直す</button>
           </div>
-          <p class="youtube-policy">再生リストに追加する場合は、Googleで追加の権限を許可してください。</p>
+          <p class="youtube-policy">チャンネルを選ぶと再生リストが表示されます。再生リストを選んだ場合は、投稿前に追加の権限を確認します。</p>
           <p id="youtube-playlist-message" class="notice" role="status" hidden></p>
           <div class="progress-row" id="upload-progress-row" hidden><progress id="upload-progress" max="1" value="0" aria-label="YouTubeアップロードの進捗"></progress><span id="upload-percent">0%</span></div>
           <p class="youtube-policy">アップロードを実行すると、動画が <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>（コミュニティ ガイドラインを含む）に準拠していることを表明したことになります。他者の著作権やプライバシーを侵害しないでください。</p>

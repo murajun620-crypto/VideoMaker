@@ -1,18 +1,44 @@
-import { BatchQueue } from './batch-queue.mjs';
+import { BatchQueue } from './batch-queue.mjs?v=2';
 import { createYouTubeMetadata } from './match-details.mjs?v=4';
 
 const statusLabels = {
-  queued: '待機中', rendering: '書き出し中', uploading: '投稿中',
+  queued: '待機中', rendering: '書き出し中', saving: 'MP4のダウンロードを準備中', uploading: '投稿中',
   paused: '一時停止', failed: '要確認', completed: '投稿完了',
 };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
+
+function downloadMp4(blob, title) {
+  const stem = [...title].slice(0, 90).join('').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim();
+  const filename = `${stem || '試合動画'}.mp4`;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.hidden = true;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+  return { filename };
+}
 
 export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, renderVideo, uploadVideo, onBusyChange }) {
   const byId = (id) => document.getElementById(id);
   const list = byId('batch-list');
   const rows = new Map();
   let wasRunning = false;
-  const queue = new BatchQueue({ renderVideo, uploadVideo, onChange: render });
+  const queue = new BatchQueue({
+    renderVideo,
+    saveVideo: ({ youtube }, { blob, signal }) => {
+      signal.throwIfAborted();
+      return downloadMp4(blob, youtube.title);
+    },
+    uploadVideo,
+    onChange: render,
+  });
 
   function button(text, action) {
     const node = document.createElement('button');
@@ -56,21 +82,17 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     ].filter(Boolean).join(' · ');
     const status = document.createElement('span');
     status.className = 'batch-status';
+    const download = document.createElement('span');
+    download.hidden = true;
     const progress = document.createElement('progress');
     progress.max = 1;
     progress.setAttribute('aria-label', `${youtube.title} の進捗`);
-    info.append(title, detail, status, progress);
+    info.append(title, detail, status, progress, download);
     const actions = document.createElement('div');
     actions.className = 'result-actions';
     const resume = button('再試行', () => retry(job));
     const save = button('MP4を保存', () => {
-      if (!job.blob) return;
-      const url = URL.createObjectURL(job.blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = (youtube.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').trim() || '試合動画') + '.mp4';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (job.blob) downloadMp4(job.blob, youtube.title);
     });
     const remove = button('外す', () => queue.remove(job.id));
     remove.setAttribute('aria-label', `${youtube.title} をキューから外す`);
@@ -83,7 +105,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     actions.append(resume, save, studio, remove);
     row.append(info, actions);
     list.append(row);
-    return { row, status, progress, resume, save, remove, studio };
+    return { row, status, progress, download, resume, save, remove, studio };
   }
 
   function refreshControls() {
@@ -109,9 +131,11 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
       const active = job.status === 'rendering' || job.status === 'uploading';
       ui.progress.hidden = !active;
       ui.progress.value = job.progress || 0;
+      ui.download.hidden = !job.saved;
+      if (job.saved && !ui.download.textContent) ui.download.textContent = `ダウンロードを開始 · ${job.saved.filename}`;
       const message = active
         ? `${job.stage || statusLabels[job.status]} · ${Math.floor(ui.progress.value * 100)}%`
-        : job.error?.message || statusLabels[job.status];
+        : job.error?.message || job.stage || statusLabels[job.status];
       if (message !== ui.status.textContent) ui.status.textContent = message;
       ui.status.dataset.error = String(job.status === 'failed');
       ui.resume.hidden = job.status !== 'failed';
@@ -124,9 +148,10 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     byId('batch-empty').hidden = count > 0;
     list.hidden = !count;
     byId('batch-actions').hidden = !count;
+    byId('batch-download-note').hidden = count === completed;
     byId('batch-start').hidden = running;
     byId('batch-start').textContent = jobs.some(job => job.status === 'paused') ? '一括処理を再開'
-      : jobs.some(job => job.status === 'failed') ? '待機中の試合を開始' : '一括書き出し・投稿を開始';
+      : jobs.some(job => job.status === 'failed') ? '待機中の試合を開始' : '一括書き出し・保存・投稿を開始';
     byId('batch-pause').hidden = !running;
     byId('batch-pause').disabled = queue.pausing;
     byId('batch-tab-note').hidden = count === completed;

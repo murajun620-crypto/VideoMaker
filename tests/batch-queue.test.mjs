@@ -78,11 +78,117 @@ test('starts only explicitly, snapshots input, and serializes jobs in insertion 
   assert.equal(addedDuringRun.status, 'queued');
   assert.deepEqual(queue.jobs.map(({ status }) => status), ['completed', 'completed', 'queued']);
   assert.equal(job.blob, null);
+  assert.equal(job.saved, null);
   assert.deepEqual(job.result, { id: 'one' });
   assert.ok(stages.some(({ status, stage, progress }) => status === 'rendering' && stage === '変換中' && progress === 0.4));
   assert.ok(stages.some(({ status, stage, progress }) => status === 'uploading' && stage === '転送中' && progress === 1));
   await queue.start();
   assert.deepEqual(operations.slice(-2), ['render three', 'upload three']);
+});
+
+test('awaits and records each local save before its upload', async () => {
+  const entered = deferred();
+  const finish = deferred();
+  const operations = [];
+  const output = mp4();
+  const savedFile = { filename: 'one.mp4' };
+  const queue = new BatchQueue({
+    renderVideo: async (job) => {
+      operations.push(`render ${job.title.title}`);
+      return output;
+    },
+    saveVideo: async (job, { blob, signal }) => {
+      assert.strictEqual(blob, output);
+      assert.ok(signal instanceof AbortSignal);
+      operations.push(`save ${job.title.title}`);
+      if (job.title.title === 'one') {
+        entered.resolve();
+        await finish.promise;
+        return savedFile;
+      }
+    },
+    uploadVideo: async (job, { blob }) => {
+      assert.strictEqual(blob, output);
+      operations.push(`upload ${job.title.title}`);
+      assert.ok(queue.jobs.find((entry) => entry.input === job).saved);
+    },
+  });
+  const first = queue.add(input('one'));
+  const second = queue.add(input('two'));
+  const running = queue.start();
+  await entered.promise;
+  assert.deepEqual(operations, ['render one', 'save one']);
+  assert.equal(first.status, 'saving');
+  assert.equal(first.stage, 'MP4を保存中');
+  assert.equal(first.saved, null);
+  assert.equal(second.status, 'queued');
+  finish.resolve();
+  await running;
+  savedFile.filename = 'changed.mp4';
+  assert.deepEqual(first.saved, { filename: 'one.mp4' });
+  assert.ok(Object.isFrozen(first.saved));
+  assert.equal(second.saved, true);
+  assert.deepEqual(operations, ['render one', 'save one', 'upload one', 'render two', 'save two', 'upload two']);
+});
+
+test('a save failure skips upload and retries saving the prepared Blob', async () => {
+  const output = mp4();
+  const operations = [];
+  const failure = new Error('保存できませんでした。');
+  const queue = new BatchQueue({
+    renderVideo: async () => { operations.push('render'); return output; },
+    saveVideo: async (_input, { blob }) => {
+      assert.strictEqual(blob, output);
+      operations.push('save');
+      if (operations.length === 2) throw failure;
+    },
+    uploadVideo: async () => { operations.push('upload'); },
+  });
+  const job = queue.add(input('one'));
+  await queue.start();
+  assert.equal(job.status, 'failed');
+  assert.strictEqual(job.error, failure);
+  assert.strictEqual(job.blob, output);
+  assert.equal(job.saved, null);
+  assert.deepEqual(operations, ['render', 'save']);
+  assert.equal(queue.retry(job.id), true);
+  await queue.start();
+  assert.equal(job.status, 'completed');
+  assert.equal(job.saved, true);
+  assert.deepEqual(operations, ['render', 'save', 'save', 'upload']);
+});
+
+test('a save succeeding during pause is recorded and skipped on resume', async () => {
+  const entered = deferred();
+  const finish = deferred();
+  const output = mp4();
+  const operations = [];
+  const queue = new BatchQueue({
+    renderVideo: async () => { operations.push('render'); return output; },
+    saveVideo: async (_input, { signal }) => {
+      operations.push('save');
+      entered.resolve(signal);
+      await finish.promise;
+      return { filename: 'video.mp4' };
+    },
+    uploadVideo: async (_input, { blob }) => {
+      assert.strictEqual(blob, output);
+      operations.push('upload');
+    },
+  });
+  const job = queue.add(input('one'));
+  const running = queue.start();
+  const signal = await entered.promise;
+  assert.equal(queue.pause(), true);
+  assert.equal(signal.aborted, true);
+  finish.resolve();
+  await running;
+  assert.equal(job.status, 'paused');
+  assert.deepEqual(job.saved, { filename: 'video.mp4' });
+  assert.deepEqual(operations, ['render', 'save']);
+  await queue.start();
+  assert.equal(job.status, 'completed');
+  assert.deepEqual(operations, ['render', 'save', 'upload']);
 });
 
 test('pausing a render prevents upload and retains its Blob if render finishes before cancellation', async () => {
@@ -188,8 +294,10 @@ test('halts at first failure and retries with reauthorization against the same j
   const output = mp4();
   const authError = Object.assign(new Error('認証が必要です。'), { code: 'YOUTUBE_AUTH_REQUIRED', status: 401 });
   let renders = 0;
+  const saves = [];
   const queue = new BatchQueue({
     renderVideo: async () => { renders++; return output; },
+    saveVideo: async (job) => { saves.push(job.title.title); },
     uploadVideo: async (job, { blob, session, onSession }) => {
       attempts.push([job.title.title, job.youtube.channelId, currentToken]);
       assert.strictEqual(blob, output);
@@ -208,14 +316,17 @@ test('halts at first failure and retries with reauthorization against the same j
   assert.equal(first.error.code, 'YOUTUBE_AUTH_REQUIRED');
   assert.equal(first.error.status, 401);
   assert.strictEqual(first.blob, output);
+  assert.equal(first.saved, true);
   assert.equal(second.status, 'queued');
   assert.equal(renders, 1);
+  assert.deepEqual(saves, ['one']);
   currentToken = 'refreshed';
   assert.equal(queue.retry(first.id), true);
   assert.equal(first.status, 'queued');
   assert.deepEqual(attempts, [['one', 'channel-1', 'expired']]);
   await queue.start();
   assert.equal(renders, 2);
+  assert.deepEqual(saves, ['one', 'two']);
   assert.deepEqual(attempts, [
     ['one', 'channel-1', 'expired'], ['one', 'channel-1', 'refreshed'], ['two', 'channel-1', 'refreshed'],
   ]);

@@ -23,14 +23,17 @@ export class BatchQueue {
   #nextId = 1;
   #run = null;
   #renderVideo;
+  #saveVideo;
   #uploadVideo;
   #onChange;
 
-  constructor({ renderVideo, uploadVideo, onChange = () => {} }) {
-    if (typeof renderVideo !== 'function' || typeof uploadVideo !== 'function' || typeof onChange !== 'function') {
-      throw new TypeError('BatchQueue requires renderVideo, uploadVideo and an optional onChange function.');
+  constructor({ renderVideo, saveVideo, uploadVideo, onChange = () => {} }) {
+    if (typeof renderVideo !== 'function' || typeof uploadVideo !== 'function' || typeof onChange !== 'function'
+      || (saveVideo !== undefined && typeof saveVideo !== 'function')) {
+      throw new TypeError('BatchQueue requires renderVideo and uploadVideo functions. saveVideo and onChange are optional functions.');
     }
     this.#renderVideo = renderVideo;
+    this.#saveVideo = saveVideo;
     this.#uploadVideo = uploadVideo;
     this.#onChange = onChange;
   }
@@ -43,7 +46,7 @@ export class BatchQueue {
     if (!Array.isArray(clips) || !clips.length) throw new Error('書き出す動画を選択してください。');
     const job = {
       status: 'queued', progress: 0, stage: '', error: null,
-      blob: null, session: null, receipt: null, result: null,
+      blob: null, saved: null, session: null, receipt: null, result: null,
     };
     Object.defineProperties(job, {
       id: { value: this.#nextId++, enumerable: true },
@@ -154,6 +157,14 @@ export class BatchQueue {
         const blob = await this.#renderVideo(job.input, { signal, onProgress: progressFor('rendering') });
         if (!(blob instanceof Blob) || !blob.size) throw new Error('書き出したMP4が空です。');
         job.blob = blob;
+      }
+
+      if (this.#saveVideo && job.saved === null && !job.receipt) {
+        signal.throwIfAborted();
+        this.#beginStage(job, 'saving', 'MP4を保存中');
+        signal.throwIfAborted();
+        const saved = await this.#saveVideo(job.input, { blob: job.blob, signal });
+        job.saved = snapshot(saved ?? true);
       }
 
       signal.throwIfAborted();

@@ -5,7 +5,7 @@ import { getVideoBitrate } from './export-timeline.mjs?v=3';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=5';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=2';
+import { setupBatchPanel } from './batch-ui.mjs?v=3';
 import {
   addVideoToPlaylist, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -855,8 +855,10 @@ byId('play-result').addEventListener('click', () => {
 });
 
 const youtubeMetadataFields = ['youtube-title', 'youtube-description', 'youtube-privacy', 'youtube-audience'];
+const youtubePlaylistsByChannel = new Map();
 const youtubePlaylistGrants = new Map();
 let queueYoutubeDraft = null;
+let youtubePlaylistDiscovery = null;
 
 function configuredClient() {
   return /^[\w-]+\.apps\.googleusercontent\.com$/.test(youtubeClient.value.trim());
@@ -877,6 +879,7 @@ function renderYoutubeChannels(selected = '') {
 }
 
 function clearYoutubePlaylists() {
+  cancelYoutubePlaylistDiscovery();
   renderYoutubePlaylists(null);
   setNotice('youtube-playlist-message', '');
 }
@@ -888,13 +891,53 @@ function renderYoutubePlaylists(access, selected = '') {
   youtubePlaylist.value = playlistAccess?.playlists.some(({ id }) => id === selected) ? selected : '';
 }
 
+function cancelYoutubePlaylistDiscovery() {
+  if (!youtubePlaylistDiscovery) return;
+  youtubePlaylistDiscovery.abort();
+  youtubePlaylistDiscovery = null;
+  setNotice('youtube-playlist-message', '');
+}
+
+async function discoverYoutubePlaylists(channel, initialSelection = '') {
+  if (!channel || !youtubeDialog.open || !youtubeOperationAvailable()
+    || (!queueYoutubeDraft && uploadReceipts.has(channel.id))) return;
+  cancelYoutubePlaylistDiscovery();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const selectionAtStart = youtubePlaylist.value;
+  youtubePlaylistDiscovery = controller;
+  updateYoutubeControls();
+  setNotice('youtube-playlist-message', '投稿先チャンネルの再生リストを読み込んでいます…');
+  try {
+    const playlists = await listYouTubePlaylists({ accessToken: channel.accessToken, signal });
+    if (youtubePlaylistDiscovery !== controller) return;
+    const access = { channelId: channel.id, playlists };
+    youtubePlaylistsByChannel.set(channel.id, access);
+    const selected = queueYoutubeDraft?.reconnect ? queueYoutubeDraft.metadata.playlistId
+      : youtubePlaylist.value === selectionAtStart ? selectionAtStart || initialSelection : youtubePlaylist.value;
+    renderYoutubePlaylists(access, selected);
+    if (queueYoutubeDraft?.reconnect && selected && youtubePlaylist.value !== selected) {
+      setNotice('youtube-playlist-message', '保存されている再生リストを投稿先チャンネルで確認できませんでした。', true);
+    } else {
+      setNotice('youtube-playlist-message', playlists.length ? '' : 'このチャンネルには再生リストがありません。');
+    }
+  } catch (error) {
+    if (youtubePlaylistDiscovery !== controller || signal.aborted) return;
+    setNotice('youtube-playlist-message', `再生リストを読み込めませんでした。${error.message}`, true);
+  } finally {
+    if (youtubePlaylistDiscovery === controller) {
+      youtubePlaylistDiscovery = null;
+      updateYoutubeControls();
+    }
+  }
+}
+
 function queueYoutubeAccessToken(settings) {
   if (settings.clientId !== youtubeClient.value.trim()) return '';
   const channel = youtubeChannels.get(settings.channelId);
   if (!channel) return '';
   if (!settings.playlistId) return channel.accessToken;
-  const grant = youtubePlaylistGrants.get(settings.channelId);
-  return grant?.playlists.some(({ id }) => id === settings.playlistId) ? grant.accessToken : '';
+  return youtubePlaylistGrants.get(settings.channelId) ?? '';
 }
 
 function clearReceiptPlaylistTokens() {
@@ -904,6 +947,7 @@ function clearReceiptPlaylistTokens() {
 function clearYoutubeCredentials() {
   uploadController?.abort();
   youtubeChannels.clear();
+  youtubePlaylistsByChannel.clear();
   youtubePlaylistGrants.clear();
   renderYoutubeChannels();
   clearYoutubePlaylists();
@@ -917,16 +961,13 @@ function removeExpiredYoutubeToken(accessToken) {
   for (const [id, channel] of youtubeChannels) {
     if (channel.accessToken === accessToken) youtubeChannels.delete(id);
   }
-  for (const [id, grant] of youtubePlaylistGrants) {
-    if (grant.accessToken === accessToken) youtubePlaylistGrants.delete(id);
+  for (const [id, token] of youtubePlaylistGrants) {
+    if (token === accessToken) youtubePlaylistGrants.delete(id);
   }
   if (youtubeChannels.size !== previousSize) renderYoutubeChannels(youtubeChannels.has(selected) ? selected : '');
   if (selected && !youtubeChannels.has(selected)) {
     clearYoutubePlaylists();
     setNotice('youtube-channel-message', '認証の有効期限が切れました。Googleでチャンネルを選択し直してください。', true);
-  } else if (playlistAccess?.accessToken === accessToken) {
-    clearYoutubePlaylists();
-    setNotice('youtube-playlist-message', '認証の有効期限が切れました。再生リストを読み込み直してください。', true);
   }
   for (const receipt of uploadReceipts.values()) {
     if (receipt.playlistToken === accessToken) receipt.playlistToken = '';
@@ -941,6 +982,7 @@ function youtubeOperationAvailable() {
 }
 
 function beginYoutubeOperation() {
+  cancelYoutubePlaylistDiscovery();
   const controller = new AbortController();
   uploadController = controller;
   updateYoutubeControls();
@@ -970,10 +1012,10 @@ function updateYoutubeControls() {
   const hasResult = Boolean(result);
   const queued = Boolean(queueYoutubeDraft);
   const reconnect = Boolean(queueYoutubeDraft?.reconnect);
-  const reconnectReady = !reconnect || Boolean(queueYoutubeAccessToken(queueYoutubeDraft.metadata));
   const hasConsent = youtubeConsent.checked;
   const canOperate = youtubeOperationAvailable();
   const channel = activeYoutubeChannel();
+  const reconnectReady = !reconnect || channel?.id === queueYoutubeDraft.metadata.channelId;
   const completedUpload = !queued && (channel ? uploadReceipts.has(channel.id) : Boolean(uploadReceipt));
   const needPlaylistRetry = !queued && Boolean(uploadReceipt?.playlist && !uploadReceipt.playlistAdded);
   youtubeForm.hidden = !hasResult && !queued;
@@ -984,7 +1026,7 @@ function updateYoutubeControls() {
   const connectChannel = byId('connect-youtube-channel');
   connectChannel.disabled = !canOperate;
   connectChannel.textContent = reconnect ? 'Googleで同じチャンネルを選択' : channel ? 'Googleで別のチャンネルを選択' : 'Googleでチャンネルを選択';
-  byId('load-youtube-playlists').disabled = !canOperate || !channel || completedUpload;
+  byId('load-youtube-playlists').disabled = !canOperate || !channel || completedUpload || Boolean(youtubePlaylistDiscovery);
   youtubePlaylist.disabled = !canOperate || !playlistAccess?.playlists.length || completedUpload || reconnect;
   byId('youtube-submit').hidden = completedUpload;
   byId('youtube-submit').disabled = !canOperate || !channel || completedUpload || !reconnectReady;
@@ -1065,11 +1107,14 @@ function openYoutubeDialog(configure = false) {
     clearYoutubePlaylists();
     clearUploadResult();
   }
+  const channel = activeYoutubeChannel();
+  renderYoutubePlaylists(youtubePlaylistsByChannel.get(channel?.id), youtubePlaylist.value);
   setNotice('youtube-copy-message', '');
   byId('youtube-config').open = configure || !configuredClient();
   updateYoutubeControls();
   youtubeDialog.showModal();
   prepareYoutubeIdentity();
+  void discoverYoutubePlaylists(channel);
 }
 
 function openQueueYoutubeDialog(metadata, onSave, { reconnect = false } = {}) {
@@ -1089,7 +1134,7 @@ function openQueueYoutubeDialog(metadata, onSave, { reconnect = false } = {}) {
   byId('youtube-audience').value = metadata.madeForKids ? 'yes' : 'no';
   youtubeConsent.checked = metadata.consented === true;
   renderYoutubeChannels(metadata.channelId);
-  renderYoutubePlaylists(youtubePlaylistGrants.get(youtubeChannel.value), metadata.playlistId);
+  renderYoutubePlaylists(youtubePlaylistsByChannel.get(youtubeChannel.value), metadata.playlistId);
   byId('youtube-config').open = !configuredClient() || (reconnect && metadata.clientId !== youtubeClient.value.trim());
   byId('youtube-result').hidden = true;
   for (const id of ['upload-message', 'youtube-copy-message', 'youtube-playlist-result-message', 'youtube-channel-message', 'youtube-playlist-message']) {
@@ -1103,6 +1148,7 @@ function openQueueYoutubeDialog(metadata, onSave, { reconnect = false } = {}) {
   updateYoutubeControls();
   youtubeDialog.showModal();
   prepareYoutubeIdentity();
+  void discoverYoutubePlaylists(activeYoutubeChannel(), metadata.playlistId);
   return true;
 }
 
@@ -1113,7 +1159,7 @@ function restoreDirectYoutubeDialog() {
   youtubeMetadataFields.forEach((id, index) => { byId(id).value = direct.fields[index]; });
   youtubeConsent.checked = direct.consent;
   renderYoutubeChannels(direct.channelId);
-  renderYoutubePlaylists(youtubePlaylistGrants.get(youtubeChannel.value), direct.playlistId);
+  renderYoutubePlaylists(youtubePlaylistsByChannel.get(youtubeChannel.value), direct.playlistId);
   showYoutubeReceipt(direct.receiptChannelId);
   setNotice('queue-youtube-message', '');
   setNotice('youtube-channel-message', '');
@@ -1143,7 +1189,10 @@ for (const [buttonId, inputId, label] of [
 }
 byId('close-youtube').addEventListener('click', () => youtubeDialog.close());
 youtubeDialog.addEventListener('close', () => {
-  if (!youtubeDialog.open) restoreDirectYoutubeDialog();
+  if (!youtubeDialog.open) {
+    cancelYoutubePlaylistDiscovery();
+    restoreDirectYoutubeDialog();
+  }
 });
 youtubeDialog.addEventListener('cancel', (event) => {
   if (uploadController || revoking) event.preventDefault();
@@ -1158,9 +1207,13 @@ youtubeClient.addEventListener('input', () => {
   prepareYoutubeIdentity();
 });
 youtubeConsent.addEventListener('change', () => {
-  if (!queueYoutubeDraft && !youtubeConsent.checked) clearYoutubeCredentials();
+  if (!youtubeConsent.checked) {
+    cancelYoutubePlaylistDiscovery();
+    if (!queueYoutubeDraft) clearYoutubeCredentials();
+  }
   updateYoutubeControls();
   prepareYoutubeIdentity();
+  if (youtubeConsent.checked) void discoverYoutubePlaylists(activeYoutubeChannel());
 });
 
 youtubeChannel.addEventListener('change', () => {
@@ -1169,11 +1222,12 @@ youtubeChannel.addEventListener('change', () => {
   if (!queueYoutubeDraft) clearReceiptPlaylistTokens();
   const channel = activeYoutubeChannel();
   if (channel) {
-    renderYoutubePlaylists(youtubePlaylistGrants.get(channel.id));
+    renderYoutubePlaylists(youtubePlaylistsByChannel.get(channel.id));
     if (!queueYoutubeDraft) showYoutubeReceipt(channel.id);
   }
   setNotice('youtube-channel-message', channel ? `投稿先は ${channelLabel(channel)} です。` : '');
   updateYoutubeControls();
+  void discoverYoutubePlaylists(channel);
 });
 
 byId('connect-youtube-channel').addEventListener('click', async () => {
@@ -1183,6 +1237,7 @@ byId('connect-youtube-channel').addEventListener('click', async () => {
   if (!queueYoutubeDraft) clearReceiptPlaylistTokens();
   const operation = beginYoutubeOperation();
   const { clientId, signal } = operation;
+  let connected;
   setNotice('youtube-channel-message', 'Googleで投稿チャンネルを選択してください。');
   try {
     const accessToken = await requestYouTubeAccess(clientId, { signal, channel: true });
@@ -1192,9 +1247,10 @@ byId('connect-youtube-channel').addEventListener('click', async () => {
     if (queueYoutubeDraft?.reconnect && channel.id !== queueYoutubeDraft.metadata.channelId) {
       throw new Error(`投稿先の ${queueYoutubeDraft.metadata.channelTitle} を選択してください。`);
     }
-    youtubeChannels.set(channel.id, { ...channel, accessToken });
+    connected = { ...channel, accessToken };
+    youtubeChannels.set(channel.id, connected);
     renderYoutubeChannels(channel.id);
-    renderYoutubePlaylists(youtubePlaylistGrants.get(channel.id), queueYoutubeDraft?.metadata.playlistId);
+    renderYoutubePlaylists(youtubePlaylistsByChannel.get(channel.id), queueYoutubeDraft?.metadata.playlistId);
     if (!queueYoutubeDraft) showYoutubeReceipt(channel.id);
     setNotice('youtube-channel-message', `投稿先は ${channelLabel(channel)} です。`);
   } catch (error) {
@@ -1203,44 +1259,11 @@ byId('connect-youtube-channel').addEventListener('click', async () => {
   } finally {
     endYoutubeOperation(operation);
   }
+  if (connected) void discoverYoutubePlaylists(connected, queueYoutubeDraft?.metadata.playlistId);
 });
 
-byId('load-youtube-playlists').addEventListener('click', async () => {
-  const channel = activeYoutubeChannel();
-  if (!youtubeOperationAvailable() || !channel || (!queueYoutubeDraft && uploadReceipts.has(channel.id))) return;
-  const selectedPlaylist = queueYoutubeDraft?.reconnect ? queueYoutubeDraft.metadata.playlistId : youtubePlaylist.value;
-  let accessToken = youtubePlaylistGrants.get(channel.id)?.accessToken;
-  clearYoutubePlaylists();
-  const operation = beginYoutubeOperation();
-  const { clientId, signal } = operation;
-  try {
-    if (!accessToken) {
-      setNotice('youtube-playlist-message', 'Googleで再生リストへのアクセスを許可してください。');
-      accessToken = await requestYouTubeAccess(clientId, { signal, playlists: true });
-      requireCurrentYoutubeOperation(operation);
-    }
-    const authorizedChannel = await getYouTubeChannel({ accessToken, signal });
-    requireCurrentYoutubeOperation(operation);
-    if (authorizedChannel.id !== channel.id) {
-      throw new Error(`再生リストの認証は投稿先の ${channelLabel(channel)} を選択してください。`);
-    }
-    setNotice('youtube-playlist-message', '投稿先チャンネルの再生リストを読み込んでいます…');
-    const playlists = await listYouTubePlaylists({ accessToken, signal });
-    requireCurrentYoutubeOperation(operation);
-    const grant = { channelId: channel.id, accessToken, playlists };
-    youtubePlaylistGrants.set(channel.id, grant);
-    renderYoutubePlaylists(grant, selectedPlaylist);
-    if (queueYoutubeDraft?.reconnect && selectedPlaylist && youtubePlaylist.value !== selectedPlaylist) {
-      throw new Error('保存されている再生リストを投稿先チャンネルで確認できませんでした。');
-    }
-    setNotice('youtube-playlist-message', playlists.length ? '' : 'このチャンネルには再生リストがありません。');
-  } catch (error) {
-    if (error.status === 401) removeExpiredYoutubeToken(accessToken);
-    const cancelled = signal.aborted || error.name === 'AbortError';
-    setNotice('youtube-playlist-message', cancelled ? '再生リストの読み込みをキャンセルしました。' : error.message, !cancelled);
-  } finally {
-    endYoutubeOperation(operation);
-  }
+byId('load-youtube-playlists').addEventListener('click', () => {
+  void discoverYoutubePlaylists(activeYoutubeChannel());
 });
 
 async function addUploadedVideoToPlaylist(receipt, operation, checkExisting) {
@@ -1293,6 +1316,36 @@ function queueYoutubeAuthError(message = '保存した投稿先でYouTube連携�
   return Object.assign(new Error(message), { code: 'YOUTUBE_AUTH_REQUIRED' });
 }
 
+async function verifyYoutubeDestination(channel, playlistId, operation) {
+  const { clientId, signal } = operation;
+  let accessToken = playlistId ? youtubePlaylistGrants.get(channel.id) : channel.accessToken;
+  try {
+    if (!accessToken) {
+      setNotice('upload-message', 'Googleで再生リストに追加する権限を許可してください。');
+      accessToken = await requestYouTubeAccess(clientId, { signal, playlists: true });
+      requireCurrentYoutubeOperation(operation);
+    }
+    const authorized = await getYouTubeChannel({ accessToken, signal });
+    requireCurrentYoutubeOperation(operation);
+    if (authorized.id !== channel.id) {
+      removeExpiredYoutubeToken(accessToken);
+      throw new Error(`認証したチャンネルが投稿先と一致しません。${channelLabel(channel)} を選択してください。`);
+    }
+    if (playlistId) {
+      const playlists = await listYouTubePlaylists({ accessToken, signal });
+      requireCurrentYoutubeOperation(operation);
+      if (!playlists.some(({ id }) => id === playlistId)) {
+        throw new Error('選択した再生リストを投稿先チャンネルで確認できませんでした。');
+      }
+      youtubePlaylistGrants.set(channel.id, accessToken);
+    }
+    return accessToken;
+  } catch (error) {
+    if (accessToken && error.status === 401) removeExpiredYoutubeToken(accessToken);
+    throw error;
+  }
+}
+
 async function verifyQueueYoutubeAccess(settings, signal, { verifyPlaylist = false } = {}) {
   signal?.throwIfAborted();
   const accessToken = queueYoutubeAccessToken(settings);
@@ -1324,6 +1377,7 @@ async function saveQueueYoutubeDraft() {
   const draft = queueYoutubeDraft;
   const channel = activeYoutubeChannel();
   if (!draft || !channel || !youtubeOperationAvailable()) return;
+  if (draft.reconnect && channel.id !== draft.metadata.channelId) return;
   const playlist = playlistAccess?.channelId === channel.id
     ? playlistAccess.playlists.find(({ id }) => id === youtubePlaylist.value) : undefined;
   if (!draft.reconnect && youtubePlaylist.value && !playlist) {
@@ -1349,7 +1403,7 @@ async function saveQueueYoutubeDraft() {
   const operation = beginYoutubeOperation();
   setNotice('upload-message', 'YouTubeの投稿先を確認しています…');
   try {
-    await verifyQueueYoutubeAccess(settings, operation.signal, { verifyPlaylist: draft.reconnect });
+    await verifyYoutubeDestination(channel, settings.playlistId, operation);
     requireCurrentYoutubeOperation(operation);
   } catch (error) {
     const cancelled = operation.signal.aborted || error.name === 'AbortError';
@@ -1427,22 +1481,14 @@ youtubeForm.addEventListener('submit', async (event) => {
     return;
   }
 
-  const accessToken = playlist ? playlistAccess.accessToken : channel.accessToken;
   const operation = beginYoutubeOperation();
   const { clientId, exported, signal } = operation;
+  let accessToken;
   let uploading = false;
   setNotice('upload-message', 'YouTubeの投稿先を確認しています…');
   try {
-    const authorizedChannel = await getYouTubeChannel({ accessToken, signal });
+    accessToken = await verifyYoutubeDestination(channel, playlist?.id, operation);
     requireCurrentYoutubeOperation(operation);
-    if (authorizedChannel.id !== channel.id) {
-      clearYoutubePlaylists();
-      if (!playlist) {
-        youtubeChannels.delete(channel.id);
-        renderYoutubeChannels();
-      }
-      throw new Error('認証したチャンネルが投稿先と一致しません。投稿先を選択し直してください。');
-    }
     uploading = true;
     byId('upload-progress-row').hidden = false;
     setNotice('upload-message', 'YouTubeにアップロード中…');
@@ -1461,7 +1507,7 @@ youtubeForm.addEventListener('submit', async (event) => {
     updateYoutubeControls();
     if (playlist) await addUploadedVideoToPlaylist(receipt, operation, false);
   } catch (error) {
-    if (error.status === 401) removeExpiredYoutubeToken(accessToken);
+    if (accessToken && error.status === 401) removeExpiredYoutubeToken(accessToken);
     if (signal.aborted || error.name === 'AbortError') {
       const message = uploading
         ? 'アップロードをキャンセルしました。投稿状況はYouTube Studioで確認できます。'
@@ -1491,9 +1537,10 @@ byId('cancel-upload').addEventListener('click', () => uploadController?.abort())
 byId('revoke-youtube').addEventListener('click', async () => {
   const channel = activeYoutubeChannel();
   if (!channel || uploadController || revoking) return;
-  const accessToken = playlistAccess?.channelId === channel.id ? playlistAccess.accessToken : channel.accessToken;
+  const accessToken = youtubePlaylistGrants.get(channel.id) ?? channel.accessToken;
   revoking = true;
   youtubeChannels.delete(channel.id);
+  youtubePlaylistsByChannel.delete(channel.id);
   youtubePlaylistGrants.delete(channel.id);
   renderYoutubeChannels();
   clearYoutubePlaylists();
