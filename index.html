@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.9.0">
+  <meta name="matchcut-version" content="1.9.1">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=11">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=28"></script>
+  <script type="module" src="./app.mjs?v=29"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -216,7 +216,7 @@
       </header>
       <p id="queue-youtube-message" class="notice" role="status" hidden></p>
       <div id="studio-option" class="studio-option" hidden>
-        <p>YouTube Studioで投稿する場合は、下のタイトルと概要を貼り付け、「非公開」と「子ども向けではない」を選択してください。</p>
+        <p>YouTube Studioで投稿する場合は、下のタイトルと概要を貼り付け、公開設定と子ども向け設定を選択してください。</p>
         <a id="studio-download" class="button button-secondary" download>MP4を保存</a>
         <a class="button button-secondary" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studioを開く</a>
       </div>
@@ -263,7 +263,7 @@
         <p id="youtube-copy-message" class="notice" role="status" hidden></p>
         <div id="youtube-direct-options" class="youtube-direct-options" hidden>
           <div class="youtube-options">
-            <label class="field"><span>公開設定</span><select id="youtube-privacy"><option value="private" selected>非公開</option><option value="unlisted">限定公開</option><option value="public">公開</option></select></label>
+            <label class="field"><span>公開設定</span><select id="youtube-privacy"><option value="private">非公開</option><option value="unlisted" selected>限定公開</option><option value="public">公開</option></select></label>
             <label class="field"><span>子ども向け動画</span><select id="youtube-audience"><option value="no" selected>いいえ</option><option value="yes">はい</option></select></label>
           </div>
           <label class="check-label youtube-consent"><input id="youtube-consent" type="checkbox" required><span><a href="./privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a>と<a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>に同意する</span></label>

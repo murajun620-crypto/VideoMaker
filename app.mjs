@@ -8,9 +8,9 @@ import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
 import { setupBatchPanel } from './batch-ui.mjs?v=7';
 import {
-  addVideoToPlaylist, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
+  addVideoToPlaylist, DEFAULT_YOUTUBE_PRIVACY, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
-} from './youtube.mjs?v=6';
+} from './youtube.mjs?v=7';
 
 const byId = (id) => document.getElementById(id);
 const clipList = byId('clip-list');
@@ -1342,7 +1342,7 @@ function openYoutubeDialog(configure = false) {
     uploadDraft = result;
     byId('youtube-title').value = result.youtubeMetadata.title;
     byId('youtube-description').value = result.youtubeMetadata.description;
-    byId('youtube-privacy').value = 'private';
+    byId('youtube-privacy').value = DEFAULT_YOUTUBE_PRIVACY;
     byId('youtube-audience').value = 'no';
     clearYoutubePlaylists();
     clearUploadResult();
@@ -1372,7 +1372,7 @@ function openQueueYoutubeDialog(metadata, onSave, { reconnect = false, edit } = 
   if (reconnect && !youtubeClient.value.trim()) youtubeClient.value = metadata.clientId;
   byId('youtube-title').value = metadata.title;
   byId('youtube-description').value = metadata.description ?? '';
-  byId('youtube-privacy').value = metadata.privacy ?? 'private';
+  byId('youtube-privacy').value = metadata.privacy ?? DEFAULT_YOUTUBE_PRIVACY;
   byId('youtube-audience').value = metadata.madeForKids ? 'yes' : 'no';
   renderYoutubeChannels(reconnect ? metadata.channelId : (metadata.channelId || preferredYoutubeChannel()));
   renderYoutubePlaylists(youtubePlaylistsByChannel.get(youtubeChannel.value), metadata.playlistId);

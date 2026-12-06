@@ -50,6 +50,24 @@ function uploadOptions(blob) {
   };
 }
 
+test('new uploads default to unlisted and honor an explicit private setting', async (t) => {
+  const blob = new Blob(['video'], { type: 'video/mp4' });
+  const requests = mockUploadRequests(t, [
+    { status: 200, headers: { Location: sessionUrl } },
+    { status: 201, body: { id: 'video-1' } },
+    { status: 200, headers: { Location: sessionUrl } },
+    { status: 201, body: { id: 'video-2' } },
+  ]);
+  const options = { blob, accessToken: 'test-token', title: '試合動画', madeForKids: false };
+
+  assert.equal((await uploadToYouTube(options)).privacy, 'unlisted');
+  assert.equal((await uploadToYouTube({ ...options, privacy: 'private' })).privacy, 'private');
+  assert.deepEqual(requests.filter(({ method }) => method === 'POST').map(({ body }) => JSON.parse(body).status), [
+    { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
+    { privacyStatus: 'private', selfDeclaredMadeForKids: false },
+  ]);
+});
+
 test('probes the existing upload session and resumes at the confirmed byte offset', async (t) => {
   const offset = 256 * 1024;
   const blob = new Blob([new Uint8Array(offset), new Uint8Array(offset).fill(42)], { type: 'video/mp4' });

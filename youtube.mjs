@@ -6,6 +6,7 @@ const AUTHORIZATION_TIMEOUT = 90_000;
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const RETRY_LIMIT = 5;
 const PRIVACY_VALUES = ['private', 'unlisted', 'public'];
+export const DEFAULT_YOUTUBE_PRIVACY = 'unlisted';
 
 let identityPromise;
 
@@ -137,7 +138,7 @@ export async function revokeYouTubeAccess(accessToken) {
   });
 }
 
-export function validateYouTubeUpload({ title, description = '', privacy = 'private', madeForKids }) {
+export function validateYouTubeUpload({ title, description = '', privacy = DEFAULT_YOUTUBE_PRIVACY, madeForKids }) {
   if (typeof title !== 'string' || !title.trim() || [...title].length > 100 || /[<>]/.test(title)) {
     throw new Error('YouTube のタイトルは 1〜100 文字で入力し、< と > は除いてください。');
   }
@@ -266,7 +267,7 @@ function waitForRetry(milliseconds, signal) {
 }
 
 export async function uploadToYouTube({
-  blob, accessToken, title, description = '', privacy = 'private', madeForKids, signal, onProgress = () => {},
+  blob, accessToken, title, description = '', privacy = DEFAULT_YOUTUBE_PRIVACY, madeForKids, signal, onProgress = () => {},
   sessionUrl, onSession,
 }) {
   validateYouTubeUpload({ title, description, privacy, madeForKids });
