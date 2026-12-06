@@ -199,15 +199,28 @@ function droppedSource(file, directory = '') {
   return { file, path };
 }
 
-async function walkFileHandle(handle, sources, directory = '') {
-  if (handle.kind === 'file') {
-    sources.push(droppedSource(await handle.getFile(), directory));
-  } else if (handle.kind === 'directory') {
-    const path = joinSourcePath(directory, handle.name);
-    for await (const entry of handle.values()) {
-      await walkFileHandle(entry, sources, path);
+async function walkFileHandle(handle, result, directory = '', sourceHandle = handle) {
+  try {
+    if (handle.kind === 'file') {
+      const file = await handle.getFile();
+      result.sources.push({ file, path: joinSourcePath(directory, handle.name), sourceHandle });
+    } else if (handle.kind === 'directory') {
+      const path = joinSourcePath(directory, handle.name);
+      for await (const entry of handle.values()) {
+        await walkFileHandle(entry, result, path, sourceHandle);
+      }
     }
+  } catch (error) {
+    // A renamed or unreadable child should not prevent importing its siblings.
+    result.error ??= error;
   }
+}
+
+export async function getHandleSources(handles) {
+  const result = { sources: [], error: null };
+  for (const handle of handles) await walkFileHandle(handle, result);
+  if (!result.sources.length && result.error) throw result.error;
+  return result.sources;
 }
 
 async function walkFileEntry(entry, sources, directory = '') {
@@ -250,25 +263,24 @@ function readDropItem(item) {
 
 async function resolveDropItem({ handle, entry, file }) {
   const access = await handle;
-  const sources = [];
+  const result = { sources: [], error: null };
   if (access) {
-    try {
-      await walkFileHandle(access, sources);
-      return sources;
-    } catch {
-      // Try the alternate directory API if the handle is no longer available.
-    }
+    await walkFileHandle(access, result);
+    if (!result.error) return result.sources;
   }
   if (entry) {
     const legacySources = [];
     try {
       await walkFileEntry(entry, legacySources);
-      return legacySources;
     } catch {
-      if (legacySources.length > sources.length) return legacySources;
+      // Keep readable entries found before a legacy traversal failed.
+    }
+    if (legacySources.length) {
+      const nativePaths = new Set(result.sources.map(({ path }) => path));
+      return [...result.sources, ...legacySources.filter(({ path }) => !nativePaths.has(path))];
     }
   }
-  if (sources.length) return sources;
+  if (result.sources.length) return result.sources;
   if (access?.kind === 'directory' || entry?.isDirectory) return [];
   return file ? [droppedSource(file)] : null;
 }

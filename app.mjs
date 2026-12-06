@@ -1,8 +1,9 @@
-import { compareClips, getDroppedSources, isVideoFile, readCaptureTime } from './clips.mjs?v=3';
+import { compareClips, getDroppedSources, getHandleSources, isVideoFile, readCaptureTime } from './clips.mjs?v=4';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
 import { exportVideo, inspectExportRoute } from './media-export.mjs?v=20';
 import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=6';
-import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=7';
+import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=8';
+import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
 import { setupBatchPanel } from './batch-ui.mjs?v=7';
@@ -24,6 +25,7 @@ const openProjectButton = byId('open-project');
 const saveProjectButton = byId('save-project');
 const projectPicker = byId('project-picker');
 const relinkPicker = byId('relink-picker');
+const sourcePermissionButton = byId('allow-project-sources');
 const teamSelect = byId('team-select');
 const teamDialog = byId('team-dialog');
 const teamName = byId('team-name');
@@ -54,6 +56,7 @@ let groupGapMinutes = DEFAULT_GROUP_GAP_MINUTES;
 let nextClipId = 0;
 let pendingImports = 0;
 let relinkTarget = null;
+let sourcePermissionRequests = [];
 let savedProjectSnapshot = '';
 let previewClip = null;
 let previewUrl = '';
@@ -353,7 +356,12 @@ function updateEditorControls() {
   byId('drop-heading').textContent = missing
     ? '素材を再指定するフォルダやファイルをドロップ'
     : '動画やフォルダをドラッグ＆ドロップ';
-  setNotice('relink-message', missing ? `素材${missing}件が未接続です。元のフォルダを選ぶか、一覧の各素材を押して再指定してください。` : '');
+  const canGrantStoredAccess = missing > 0 && sourcePermissionRequests.length > 0;
+  sourcePermissionButton.hidden = !canGrantStoredAccess;
+  sourcePermissionButton.disabled = busy;
+  const reconnectHint = canGrantStoredAccess ? '保存した素材へのアクセスを許可すると再接続できます。'
+    : '元のフォルダを選ぶと、保存したパスから一括で再接続できます。';
+  setNotice('relink-message', missing ? `素材${missing}件が未接続です。${reconnectHint}` : '');
   byId('select-all').checked = selected > 0 && selected === clips.length;
   byId('select-all').indeterminate = selected > 0 && selected < clips.length;
   byId('clear-selection').disabled = busy || !selected;
@@ -471,8 +479,7 @@ function renderClips() {
     play.setAttribute('aria-label', `${filename} を${clip.file ? 'プレビュー' : '再指定'}`);
     play.addEventListener('click', () => {
       if (!clip.file) {
-        relinkTarget = clip;
-        relinkPicker.click();
+        chooseSources(relinkPicker, { target: clip });
         return;
       }
       if (previewClip !== clip || previewingResult) showPreview(clip);
@@ -550,18 +557,23 @@ async function importSources(sourcesOrPromise, target = null) {
         setNotice('import-message', '対応する素材を特定できません。同名の素材は一覧から個別に再指定してください。', true);
         return;
       }
-      const attached = await Promise.all(matches.map(async ({ clip, candidate }) => ({
-        clip, file: candidate.file, path: candidate.path, ...await readCaptureTime(candidate.file),
+      const candidates = await rememberProjectSources(matches.map(({ candidate }) => candidate));
+      const attached = await Promise.all(candidates.map(async (candidate, index) => ({
+        ...candidate, clip: matches[index].clip, ...await readCaptureTime(candidate.file),
       })));
-      for (const { clip, file, path, timestamp, source, durationMs } of attached) {
+      for (const { clip, file, path, sourceId, timestamp, source, durationMs } of attached) {
         // A flat picker provides only the name. Keep a known directory when this name still matches.
         if (path.includes('/') || path !== clipName(clip)) clip.path = path;
         Object.assign(clip, { file, timestamp, source, durationMs });
+        if (sourceId) clip.sourceId = sourceId;
+        else delete clip.sourceId;
       }
+      if (sourcePermissionRequests.length) await reconnectStoredSources();
       setNotice('import-message', `${attached.length}件の素材を再接続しました。`);
     } else {
-      const imported = await Promise.all(sources.map(async ({ file, path }) => ({
-        id: ++nextClipId, file, path, selected: true, ...await readCaptureTime(file),
+      const remembered = await rememberProjectSources(sources);
+      const imported = await Promise.all(remembered.map(async ({ file, path, sourceId }) => ({
+        id: ++nextClipId, file, path, sourceId, selected: true, ...await readCaptureTime(file),
       })));
       clips.push(...imported);
       clips.sort(compareClips);
@@ -570,17 +582,36 @@ async function importSources(sourcesOrPromise, target = null) {
     markEdited();
     if (!previewClip && !previewingResult) showPreview(firstConnectedClip());
     renderClips();
-  } catch {
-    setNotice('import-message', '素材を読み込めませんでした。ファイルを選び直してください。', true);
+  } catch (error) {
+    if (error.name === 'AbortError') setNotice('import-message', '');
+    else setNotice('import-message', '素材を読み込めませんでした。ファイルを選び直してください。', true);
   } finally {
     pendingImports -= 1;
     updateEditorControls();
   }
 }
 
+function chooseSources(picker, { folder = false, target = null } = {}) {
+  if (editorBusy()) return;
+  const select = folder ? window.showDirectoryPicker : window.showOpenFilePicker;
+  if (typeof select !== 'function') {
+    if (target) relinkTarget = target;
+    picker.click();
+    return;
+  }
+  const options = folder ? { mode: 'read' } : {
+    multiple: !target,
+    types: [{ description: '動画', accept: { 'video/*': ['.mov', '.mp4', '.m4v', '.webm'] } }],
+  };
+  void importSources((async () => {
+    const selection = await select.call(window, options);
+    return getHandleSources(folder ? [selection] : selection);
+  })(), target);
+}
+
 for (const [buttonId, pickerId] of [['add-files', 'file-picker'], ['add-folder', 'folder-picker']]) {
   const picker = byId(pickerId);
-  byId(buttonId).addEventListener('click', () => picker.click());
+  byId(buttonId).addEventListener('click', () => chooseSources(picker, { folder: pickerId === 'folder-picker' }));
   picker.addEventListener('change', () => {
     const sources = pickedSources(picker.files);
     picker.value = '';
@@ -694,6 +725,7 @@ saveProjectButton.addEventListener('click', () => {
 });
 
 function restoreProject(project) {
+  sourcePermissionRequests = [];
   setNotice('encoder-inspection', '');
   showExportRoute();
   if (result) URL.revokeObjectURL(result.url);
@@ -718,8 +750,8 @@ function restoreProject(project) {
   updateVideoBitrate();
   groupGapMinutes = project.grouping?.gapMinutes ?? DEFAULT_GROUP_GAP_MINUTES;
   groupGapInput.value = String(groupGapMinutes);
-  clips = project.clips.map(({ path, selected, groupBoundary }) => ({
-    id: ++nextClipId, path, selected, groupBoundary, file: null, timestamp: null, durationMs: null, source: 'unknown',
+  clips = project.clips.map(({ path, selected, groupBoundary, sourceId }) => ({
+    id: ++nextClipId, path, selected, groupBoundary, sourceId, file: null, timestamp: null, durationMs: null, source: 'unknown',
   }));
 
   const teams = !title.team || teamSettings.teams.includes(title.team)
@@ -729,6 +761,37 @@ function restoreProject(project) {
   renderClips();
   savedProjectSnapshot = JSON.stringify(getProjectData());
 }
+
+async function reconnectStoredSources() {
+  const { matches, requests } = await resolveProjectSources(clips.filter((clip) => !clip.file));
+  sourcePermissionRequests = requests;
+  await Promise.all(matches.map(async ({ clip, file }) => {
+    const captureTime = await readCaptureTime(file);
+    Object.assign(clip, { file, ...captureTime });
+  }));
+  if (matches.length && !previewClip) showPreview(firstConnectedClip());
+  renderClips();
+  return matches.length;
+}
+
+sourcePermissionButton.addEventListener('click', async () => {
+  const handle = sourcePermissionRequests[0];
+  if (editorBusy() || !handle) return;
+  pendingImports += 1;
+  updateEditorControls();
+  try {
+    const permission = await handle.requestPermission({ mode: 'read' });
+    const connected = await reconnectStoredSources();
+    setNotice('import-message', connected ? `素材${connected}件を再接続しました。`
+      : permission === 'granted' ? '元のファイルが見つかりませんでした。素材のフォルダを選んでください。'
+        : '素材へのアクセス許可を確認できませんでした。', !connected);
+  } catch {
+    setNotice('import-message', '保存した素材を開けませんでした。元のフォルダを選んでください。', true);
+  } finally {
+    pendingImports -= 1;
+    updateEditorControls();
+  }
+});
 
 function projectHasChanges() {
   return JSON.stringify(getProjectData()) !== savedProjectSnapshot;
@@ -750,7 +813,8 @@ projectPicker.addEventListener('change', async () => {
       return;
     }
     restoreProject(project);
-    setNotice('project-message', `${file.name} を開きました。`);
+    const connected = await reconnectStoredSources();
+    setNotice('project-message', `${file.name} を開きました。${connected ? ` 素材${connected}件を再接続しました。` : ''}`);
   } catch (error) {
     setNotice('project-message', error.message || 'プロジェクトを読み込めませんでした。', true);
   } finally {

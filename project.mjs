@@ -3,6 +3,7 @@ import { validateExportFrameRate, validateQualityProfile } from './export-timeli
 
 const FORMAT = 'matchcut-project';
 const VERSION = 1;
+const SOURCE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const OUTPUT_CHOICES = {
   titleDuration: [2, 3, 5, 8],
   transitionDuration: [0, 0.25, 0.5],
@@ -94,10 +95,18 @@ export function createProject({ title, output, grouping, clips } = {}) {
       if (clip.groupBoundary !== undefined && typeof clip.groupBoundary !== 'boolean') {
         throw new Error('プロジェクトの試合の区切りが無効です。');
       }
+      let sourceId;
+      if (clip.sourceId !== undefined) {
+        if (typeof clip.sourceId !== 'string' || clip.sourceId.length !== 36 || !SOURCE_ID.test(clip.sourceId)) {
+          throw new Error('プロジェクトの素材IDが無効です。');
+        }
+        sourceId = clip.sourceId.toLowerCase();
+      }
       return {
         path: requirePath(clip.path),
         selected: clip.selected,
         ...(clip.groupBoundary === undefined ? {} : { groupBoundary: clip.groupBoundary }),
+        ...(sourceId === undefined ? {} : { sourceId }),
       };
     }),
   };
