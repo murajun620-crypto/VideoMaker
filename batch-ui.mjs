@@ -1,4 +1,4 @@
-import { BatchQueue } from './batch-queue.mjs?v=3';
+import { BatchQueue } from './batch-queue.mjs?v=4';
 import { createYouTubeMetadata } from './match-details.mjs?v=4';
 
 const statusLabels = {
@@ -26,7 +26,7 @@ function downloadMp4(blob, title) {
   return { filename };
 }
 
-export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, renderVideo, uploadVideo, onBusyChange }) {
+export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, editJob, renderVideo, uploadVideo, onBusyChange }) {
   const byId = (id) => document.getElementById(id);
   const list = byId('batch-list');
   const rows = new Map();
@@ -52,14 +52,12 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
 
   function retry(job) {
     if (isBusy()) return;
+    const input = job.input;
     const resume = () => {
-      if (!queue.running) {
-        queue.retry(job.id);
-        void queue.start();
-      }
+      if (!queue.running && job.input === input && queue.retry(job.id)) void queue.start();
     };
     if (job.error?.code === 'YOUTUBE_AUTH_REQUIRED') {
-      configureYoutube(job.input.youtube, resume, { reconnect: true });
+      configureYoutube(input.youtube, resume, { reconnect: true });
     } else {
       resume();
     }
@@ -71,17 +69,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     const info = document.createElement('div');
     info.className = 'batch-info';
     const title = document.createElement('strong');
-    const { clips, output, youtube } = job.input;
-    title.textContent = youtube.title;
     const detail = document.createElement('span');
-    const rate = output.frameRate ?? 'auto';
-    detail.textContent = [
-      `素材${clips.length}件`, `${output.resolution}p`, rate === 'auto' ? 'フレームレート自動' : `${rate} fps`,
-      qualityLabels[output.qualityProfile] ?? qualityLabels.high,
-      output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
-      youtube.channelTitle, youtube.playlistTitle, privacyLabels[youtube.privacy],
-      youtube.madeForKids ? '子ども向け' : '子ども向けではない',
-    ].filter(Boolean).join(' · ');
     const status = document.createElement('span');
     status.className = 'batch-status';
     const route = document.createElement('span');
@@ -90,32 +78,57 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     download.hidden = true;
     const progress = document.createElement('progress');
     progress.max = 1;
-    progress.setAttribute('aria-label', `${youtube.title} の進捗`);
     info.append(title, detail, status, route, progress, download);
     const actions = document.createElement('div');
     actions.className = 'result-actions';
     const resume = button('再試行', () => retry(job));
     const save = button('MP4を保存', () => {
-      if (job.blob) downloadMp4(job.blob, youtube.title);
+      if (job.blob) downloadMp4(job.blob, job.input.youtube.title);
+    });
+    const edit = button('設定を編集', () => {
+      if (isBusy() || !queue.canEdit(job)) return;
+      const input = job.input;
+      editJob(input, (updated) => job.input === input && queue.update(job.id, updated));
     });
     const remove = button('外す', () => queue.remove(job.id));
-    remove.setAttribute('aria-label', `${youtube.title} をキューから外す`);
     const studio = document.createElement('a');
     studio.className = 'button button-secondary';
     studio.textContent = 'Studioでコンテンツを開く';
-    studio.href = `https://studio.youtube.com/channel/${encodeURIComponent(youtube.channelId)}/videos`;
     studio.target = '_blank';
     studio.rel = 'noopener noreferrer';
-    actions.append(resume, save, studio, remove);
+    actions.append(edit, resume, save, studio, remove);
     row.append(info, actions);
     list.append(row);
-    return { row, status, route, progress, download, resume, save, remove, studio };
+    return { row, title, detail, status, route, progress, download, edit, resume, save, remove, studio };
+  }
+
+  function refreshInput(ui, input) {
+    if (ui.input === input) return;
+    ui.input = input;
+    const { clips, output, youtube } = input;
+    const rate = output.frameRate ?? 'auto';
+    ui.title.textContent = youtube.title;
+    ui.detail.textContent = [
+      `素材${clips.length}件`, `${output.resolution}p`, rate === 'auto' ? 'フレームレート自動' : `${rate} fps`,
+      qualityLabels[output.qualityProfile] ?? qualityLabels.high,
+      output.encodingMode === 'compatible' ? 'CPU互換' : 'GPU優先',
+      youtube.channelTitle, youtube.playlistTitle, privacyLabels[youtube.privacy],
+      youtube.madeForKids ? '子ども向け' : '子ども向けではない',
+    ].filter(Boolean).join(' · ');
+    ui.progress.setAttribute('aria-label', `${youtube.title} の進捗`);
+    ui.edit.setAttribute('aria-label', `${youtube.title} の設定を編集`);
+    ui.remove.setAttribute('aria-label', `${youtube.title} をキューから外す`);
+    ui.studio.href = `https://studio.youtube.com/channel/${encodeURIComponent(youtube.channelId)}/videos`;
   }
 
   function refreshControls() {
+    const busy = queue.running || isBusy();
     byId('batch-add').disabled = !canAdd() || queue.running;
-    byId('batch-start').disabled = isBusy() || !queue.jobs.some(job => job.status === 'queued' || job.status === 'paused');
-    for (const ui of rows.values()) ui.resume.disabled = queue.running || isBusy();
+    byId('batch-start').disabled = busy || !queue.jobs.some(job => job.status === 'queued' || job.status === 'paused');
+    for (const ui of rows.values()) {
+      ui.resume.disabled = busy;
+      ui.edit.disabled = busy;
+    }
   }
 
   function render() {
@@ -132,18 +145,21 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, re
     for (const job of jobs) {
       if (!rows.has(job.id)) rows.set(job.id, createRow(job));
       const ui = rows.get(job.id);
+      refreshInput(ui, job.input);
       ui.route.hidden = !job.routeNote;
-      if (job.routeNote && ui.route.textContent !== job.routeNote) ui.route.textContent = job.routeNote;
+      if (ui.route.textContent !== job.routeNote) ui.route.textContent = job.routeNote;
       const active = job.status === 'rendering' || job.status === 'uploading';
       ui.progress.hidden = !active;
       ui.progress.value = job.progress || 0;
       ui.download.hidden = !job.saved;
-      if (job.saved && !ui.download.textContent) ui.download.textContent = `ダウンロードを開始 · ${job.saved.filename}`;
+      const downloadMessage = job.saved ? `ダウンロードを開始 · ${job.saved.filename}` : '';
+      if (ui.download.textContent !== downloadMessage) ui.download.textContent = downloadMessage;
       const message = active
         ? `${job.stage || statusLabels[job.status]} · ${Math.floor(ui.progress.value * 100)}%`
         : job.error?.message || job.stage || statusLabels[job.status];
       if (message !== ui.status.textContent) ui.status.textContent = message;
       ui.status.dataset.error = String(job.status === 'failed');
+      ui.edit.hidden = !queue.canEdit(job);
       ui.resume.hidden = job.status !== 'failed';
       ui.resume.textContent = job.error?.code === 'YOUTUBE_AUTH_REQUIRED' ? '再認証して再開'
         : job.error?.code === 'YOUTUBE_UPLOAD_UNCERTAIN' ? '投稿状況を再確認' : '再試行';

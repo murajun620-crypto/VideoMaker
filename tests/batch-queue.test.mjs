@@ -422,3 +422,108 @@ test('a new start skips unresolved failed rows and a successful upload wins a pa
   assert.equal(next.receipt.id, 'confirmed-video');
   assert.equal(failed.status, 'failed');
 });
+
+test('editing a queued job replaces its frozen settings and preserves its identity and order', async () => {
+  const rendered = [];
+  const queue = new BatchQueue({
+    renderVideo: async (settings) => { rendered.push(settings); return mp4(); },
+    uploadVideo: async () => ({ id: 'posted' }),
+  });
+  const first = queue.add(input('one'));
+  const next = queue.add(input('two'));
+  const original = first.input;
+  const updated = input('updated');
+  const file = original.clips[0].file;
+  updated.clips[0].file = file;
+  assert.ok(queue.canEdit(first));
+  assert.ok(queue.canEdit(first.id));
+  assert.equal(queue.canEdit({ id: first.id }), false);
+  assert.throws(() => queue.update(first.id, { ...updated, clips: [] }), /書き出す動画/);
+  assert.strictEqual(first.input, original);
+  assert.ok(queue.update(first.id, updated));
+  assert.strictEqual(queue.jobs[0], first);
+  assert.strictEqual(queue.jobs[1], next);
+  assert.strictEqual(first.input.clips[0].file, file);
+  assert.throws(() => { first.input = original; }, TypeError);
+  updated.title.title = 'changed later';
+  updated.youtube.playlist.id = 'changed later';
+  assert.equal(first.input.title.title, 'updated');
+  assert.equal(first.input.youtube.playlist.id, 'playlist-1');
+  assert.ok(Object.isFrozen(first.input.youtube.playlist));
+
+  const running = queue.start();
+  assert.equal(queue.canEdit(next), false);
+  assert.equal(queue.update(next.id, input('blocked')), false);
+  await running;
+  assert.deepEqual(rendered.map(({ title }) => title.title), ['updated', 'two']);
+  assert.equal(queue.canEdit(first), false);
+  assert.equal(queue.canEdit(next), false);
+});
+
+test('editing a paused job clears its earlier render and save before processing the updated input', async () => {
+  const saving = deferred();
+  const finishSave = deferred();
+  const saved = [];
+  const uploads = [];
+  const queue = new BatchQueue({
+    renderVideo: async ({ title }, { onRouteNote }) => {
+      onRouteNote(`route ${title.title}`);
+      return new Blob([title.title]);
+    },
+    saveVideo: async ({ title }, { blob }) => {
+      saved.push(await blob.text());
+      if (title.title === 'one') {
+        saving.resolve();
+        await finishSave.promise;
+      }
+      return { filename: `${title.title}.mp4` };
+    },
+    uploadVideo: async ({ title }, { blob }) => { uploads.push([title.title, await blob.text()]); },
+  });
+  const job = queue.add(input('one'));
+  const running = queue.start();
+  await saving.promise;
+  assert.ok(queue.pause());
+  assert.equal(queue.update(job.id, input('paused')), false);
+  finishSave.resolve();
+  await running;
+  assert.equal(job.status, 'paused');
+  assert.equal(job.saved.filename, 'one.mp4');
+  assert.equal(job.routeNote, 'route one');
+  assert.ok(queue.update(job.id, input('new')));
+  assert.deepEqual([job.status, job.blob, job.saved, job.routeNote, job.progress, job.error], ['queued', null, null, '', 0, null]);
+  await queue.start();
+  assert.deepEqual(saved, ['one', 'new']);
+  assert.deepEqual(uploads, [['new', 'new']]);
+});
+
+test('only a proven pre-upload failure leaves a failed upload stage editable', async () => {
+  for (const cause of ['preflight', 'uncertain', 'unknown', 'session', 'receipt']) {
+    const queue = new BatchQueue({
+      renderVideo: async () => mp4(),
+      uploadVideo: async (_settings, { onSession, onUploaded, onUploadNotStarted }) => {
+        if (cause === 'preflight') onUploadNotStarted();
+        if (cause === 'session') {
+          onSession({ url: 'previous-session' });
+          onSession(null);
+        }
+        if (cause === 'receipt') onUploaded({ id: 'posted' });
+        if (cause === 'uncertain') throw Object.assign(new Error(cause), { code: 'YOUTUBE_UPLOAD_UNCERTAIN' });
+        throw new Error(cause);
+      },
+    });
+    const job = queue.add(input('one'));
+    await queue.start();
+    assert.equal(job.status, 'failed');
+    assert.equal(queue.canEdit(job), cause === 'preflight', cause);
+    if (cause === 'preflight') {
+      assert.ok(queue.update(job.id, input('changed')));
+      assert.equal(job.status, 'queued');
+      assert.equal(job.error, null);
+    } else {
+      assert.ok(queue.retry(job.id));
+      assert.equal(queue.update(job.id, input('duplicate')), false, cause);
+      assert.equal(job.input.title.title, 'one');
+    }
+  }
+});

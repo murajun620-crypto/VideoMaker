@@ -1,4 +1,5 @@
 const waiting = new Set(['queued', 'paused']);
+const editable = new Set(['queued', 'paused', 'failed']);
 
 function snapshot(value) {
   if (Array.isArray(value)) return Object.freeze(value.map(snapshot));
@@ -18,8 +19,15 @@ function jobError(cause) {
   return error;
 }
 
+function snapshotInput({ clips, title, output, youtube }) {
+  if (!Array.isArray(clips) || !clips.length) throw new Error('書き出す動画を選択してください。');
+  return snapshot({ clips, title, output, youtube });
+}
+
 export class BatchQueue {
   #jobs = [];
+  #inputs = new WeakMap();
+  #uploadAttempts = new WeakSet();
   #nextId = 1;
   #run = null;
   #renderVideo;
@@ -42,19 +50,36 @@ export class BatchQueue {
   get running() { return Boolean(this.#run); }
   get pausing() { return Boolean(this.#run?.paused); }
 
-  add({ clips, title, output, youtube }) {
-    if (!Array.isArray(clips) || !clips.length) throw new Error('書き出す動画を選択してください。');
+  add(input) {
+    const settings = snapshotInput(input);
     const job = {
-      status: 'queued', progress: 0, stage: '', error: null,
+      status: 'queued', progress: 0, stage: '', error: null, routeNote: '',
       blob: null, saved: null, session: null, receipt: null, result: null,
     };
     Object.defineProperties(job, {
       id: { value: this.#nextId++, enumerable: true },
-      input: { value: snapshot({ clips, title, output, youtube }), enumerable: true },
+      input: { get: () => this.#inputs.get(job), enumerable: true },
     });
+    this.#inputs.set(job, settings);
     this.#jobs.push(job);
     this.#notify();
     return job;
+  }
+
+  canEdit(jobOrId) {
+    const job = typeof jobOrId === 'number' ? this.#jobs.find(({ id }) => id === jobOrId) : jobOrId;
+    return !this.#run && this.#jobs.includes(job) && editable.has(job.status)
+      && !job.session && !job.receipt && !job.result && job.error?.code !== 'YOUTUBE_UPLOAD_UNCERTAIN'
+      && !this.#uploadAttempts.has(job);
+  }
+
+  update(id, input) {
+    const job = this.#jobs.find((entry) => entry.id === id);
+    if (!this.canEdit(job)) return false;
+    this.#inputs.set(job, snapshotInput(input));
+    Object.assign(job, { status: 'queued', progress: 0, stage: '', error: null, routeNote: '', blob: null, saved: null });
+    this.#notify();
+    return true;
   }
 
   remove(id) {
@@ -127,6 +152,8 @@ export class BatchQueue {
     const attempt = { job, controller: new AbortController() };
     const { signal } = attempt.controller;
     run.attempt = attempt;
+    let uploadAttempted = false;
+    let uploadNotStarted = false;
     const current = () => run.attempt === attempt;
     const progressFor = (status) => (update, stage) => {
       if (!current() || job.status !== status || signal.aborted) return;
@@ -139,7 +166,11 @@ export class BatchQueue {
     const onSession = (session) => {
       if (!current() || job.status !== 'uploading' || job.receipt) return;
       job.session = session == null ? null : snapshot(session);
+      if (job.session) this.#uploadAttempts.add(job);
       this.#notify();
+    };
+    const onUploadNotStarted = () => {
+      if (current() && job.status === 'uploading') uploadNotStarted = true;
     };
     const onUploaded = (receipt) => {
       if (!current() || job.status !== 'uploading' || !receipt?.id || (job.receipt && job.receipt.id !== receipt.id)) return;
@@ -177,15 +208,20 @@ export class BatchQueue {
       const stage = job.receipt ? '再生リストへの追加を再試行中' : 'YouTubeにアップロード中';
       this.#beginStage(job, 'uploading', stage);
       signal.throwIfAborted();
+      uploadAttempted = true;
       const result = await this.#uploadVideo(job.input, {
         blob: job.blob, session: job.session, receipt: job.receipt, signal,
-        onProgress: progressFor('uploading'), onSession, onUploaded,
+        onProgress: progressFor('uploading'), onSession, onUploaded, onUploadNotStarted,
       });
       job.result = result ?? job.receipt;
       job.blob = null;
       job.session = null;
       Object.assign(job, { status: 'completed', progress: 1, stage: '' });
     } catch (error) {
+      // Without an explicit preflight failure, a rejected upload can still have reached YouTube.
+      if ((uploadAttempted && !uploadNotStarted) || error?.code === 'YOUTUBE_UPLOAD_UNCERTAIN') {
+        this.#uploadAttempts.add(job);
+      }
       job.status = signal.aborted ? 'paused' : 'failed';
       job.stage = '';
       job.error = signal.aborted ? null : jobError(error);

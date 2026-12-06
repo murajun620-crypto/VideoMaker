@@ -203,6 +203,10 @@ input[type="checkbox"] { flex: none; accent-color: var(--accent); width: 17px; h
 .youtube-config { padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; }
 .youtube-config summary { font-size: .88rem; font-weight: 700; cursor: pointer; }
 .youtube-config .field { margin-top: 9px; }
+#queue-edit-settings { min-inline-size: 0; margin: 0; }
+#queue-edit-settings legend { padding-inline: 4px; font-size: .88rem; font-weight: 700; }
+#queue-edit-materials, #queue-edit-settings .result-actions { margin-top: 10px; }
+#queue-edit-clip-list li { overflow-wrap: anywhere; }
 .youtube-consent { align-items: start; font-size: .83rem; line-height: 1.45; }
 .youtube-consent input { margin-top: 2px; }
 .policy-page { max-width: 720px; padding-block: 38px; line-height: 1.7; }
