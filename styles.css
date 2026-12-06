@@ -196,6 +196,7 @@ input[type="checkbox"] { flex: none; accent-color: var(--accent); width: 17px; h
 .youtube-form .notice { margin: 0; }
 .youtube-metadata-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 .youtube-metadata-field .button { min-height: 43px; }
+.youtube-share .notice { margin: 4px 0 0; }
 .youtube-direct-options { display: grid; gap: 10px; }
 .youtube-direct-options .youtube-policy { margin: 0; }
 .youtube-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

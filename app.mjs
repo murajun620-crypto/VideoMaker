@@ -6,7 +6,8 @@ import { createProject, getFilePath, matchProjectClips, parseProject } from './p
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=7';
+import { setupBatchPanel } from './batch-ui.mjs?v=8';
+import { createYouTubeShareControls } from './youtube-share.mjs';
 import {
   addVideoToPlaylist, DEFAULT_YOUTUBE_PRIVACY, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
@@ -36,6 +37,9 @@ const youtubeClient = byId('youtube-client');
 const youtubeConsent = byId('youtube-consent');
 const youtubeChannel = byId('youtube-channel');
 const youtubePlaylist = byId('youtube-playlist');
+const directShare = createYouTubeShareControls();
+byId('youtube-share').replaceWith(directShare.element);
+directShare.element.id = 'youtube-share';
 const titleInputs = ['event-title', 'round', 'opponent'].map(byId);
 const resolution = byId('resolution');
 const frameRate = byId('frame-rate');
@@ -1318,6 +1322,7 @@ function prepareYoutubeIdentity() {
 
 function showYoutubeReceipt(channelId) {
   uploadReceipt = uploadReceipts.get(channelId) ?? null;
+  directShare.setVideo(uploadReceipt);
   const link = byId('youtube-result');
   link.hidden = !uploadReceipt;
   if (uploadReceipt) {
@@ -1378,6 +1383,7 @@ function openQueueYoutubeDialog(metadata, onSave, { reconnect = false, edit } = 
   renderYoutubePlaylists(youtubePlaylistsByChannel.get(youtubeChannel.value), metadata.playlistId);
   byId('youtube-config').open = !configuredClient() || (reconnect && metadata.clientId !== youtubeClient.value.trim());
   byId('youtube-result').hidden = true;
+  directShare.setVideo();
   for (const id of ['upload-message', 'youtube-copy-message', 'youtube-playlist-result-message', 'youtube-channel-message', 'youtube-playlist-message']) {
     setNotice(id, '');
   }

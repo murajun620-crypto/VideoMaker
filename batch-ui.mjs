@@ -1,5 +1,6 @@
 import { BatchQueue } from './batch-queue.mjs?v=4';
 import { createYouTubeMetadata } from './match-details.mjs?v=4';
+import { createYouTubeShareControls } from './youtube-share.mjs';
 
 const statusLabels = {
   queued: '待機中', rendering: '書き出し中', saving: 'MP4のダウンロードを準備中', uploading: '投稿中',
@@ -78,7 +79,8 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     download.hidden = true;
     const progress = document.createElement('progress');
     progress.max = 1;
-    info.append(title, detail, status, route, progress, download);
+    const share = createYouTubeShareControls();
+    info.append(title, detail, status, route, progress, download, share.element);
     const actions = document.createElement('div');
     actions.className = 'result-actions';
     const resume = button('再試行', () => retry(job));
@@ -99,7 +101,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     actions.append(edit, resume, save, studio, remove);
     row.append(info, actions);
     list.append(row);
-    return { row, title, detail, status, route, progress, download, edit, resume, save, remove, studio };
+    return { row, title, detail, status, route, progress, download, share, edit, resume, save, remove, studio };
   }
 
   function refreshInput(ui, input) {
@@ -146,6 +148,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
       if (!rows.has(job.id)) rows.set(job.id, createRow(job));
       const ui = rows.get(job.id);
       refreshInput(ui, job.input);
+      ui.share.setVideo(job.receipt ?? job.result ?? undefined);
       ui.route.hidden = !job.routeNote;
       if (ui.route.textContent !== job.routeNote) ui.route.textContent = job.routeNote;
       const active = job.status === 'rendering' || job.status === 'uploading';
