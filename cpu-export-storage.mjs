@@ -26,23 +26,20 @@ async function storageRoot() {
 }
 
 async function removeEntry(directory, name, options) {
-  try {
-    await directory.removeEntry(name, options);
-  } catch (error) {
-    if (error?.name !== 'NotFoundError') throw error;
-  }
-}
-
-async function removeDirectory(root, name) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await removeEntry(root, name, { recursive: true });
+      return await directory.removeEntry(name, options);
     } catch (error) {
+      if (error?.name === 'NotFoundError') return;
       // The browser can release a terminated worker's file handle just after its Web Lock.
       if (attempt >= 5 || !['NoModificationAllowedError', 'InvalidStateError'].includes(error?.name)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 30 * (attempt + 1)));
     }
   }
+}
+
+function removeDirectory(root, name) {
+  return removeEntry(root, name, { recursive: true });
 }
 
 async function holdLock(name) {
@@ -85,12 +82,13 @@ function createMemoryStorage() {
   };
 }
 
-function createDiskStorage(root, directory, name, release) {
+// The parent owns the directory and its lock. The second encoder borrows
+// only a writer, so it cannot remove files still needed by the join.
+export function createCpuFileWriter(directory) {
   let closeActive;
   let opening = false;
   let disposed = false;
   return {
-    diskBacked: true,
     async createFile(filename) {
       if (disposed || opening || closeActive) throw new Error('The CPU export storage is unavailable.');
       opening = true;
@@ -157,12 +155,24 @@ function createDiskStorage(root, directory, name, release) {
         close,
       };
     },
-    async removeFile(filename) { await removeEntry(directory, filename); },
-    async dispose() {
+    close() {
       if (disposed) return;
       disposed = true;
+      closeActive?.();
+    },
+  };
+}
+
+function createDiskStorage(root, directory, name, release) {
+  const writer = createCpuFileWriter(directory);
+  return {
+    diskBacked: true,
+    directory,
+    createFile: writer.createFile,
+    async removeFile(filename) { await removeEntry(directory, filename); },
+    async dispose() {
       try {
-        closeActive?.();
+        writer.close();
       } catch (error) {
         console.warn(error);
       }

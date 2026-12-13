@@ -1,7 +1,42 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { planCpuExportUnits } from '../cpu-export-plan.mjs';
+import { canPairCpuUnits, CpuUnitQueue, planCpuExportUnits } from '../cpu-export-plan.mjs';
 import { planExportTimeline } from '../export-timeline.mjs';
+
+test('pair only bounded HD SDR jobs on machines with sufficient parallelism and memory', () => {
+  const clips = Array.from({ length: 42 }, () => ({ pixels: 1920 * 1080, hdr: false }));
+  assert.equal(canPairCpuUnits(clips, 8, 8), true);
+  assert.equal(canPairCpuUnits(clips, 4, 16), false);
+  assert.equal(canPairCpuUnits(clips, 8, 4), false);
+  assert.equal(canPairCpuUnits(clips, 8, undefined), false);
+  assert.equal(canPairCpuUnits(clips.slice(0, 2), 8, 16), false);
+  for (const unsupported of [{ hdr: true, pixels: 1920 * 1080 }, { pixels: 3840 * 2160 }, {}]) {
+    assert.equal(canPairCpuUnits([...clips, unsupported], 8, 16), false);
+  }
+});
+
+test('two CPU workers finish out of order and leave only the interrupted unit for recovery', () => {
+  const { units, totalFrames } = planCpuExportUnits([180, 90, 150, 120, 100], 0.25, 60);
+  const parent = new CpuUnitQueue(units);
+  const helper = new CpuUnitQueue(units, structuredClone(parent.counters));
+  const first = parent.claim();
+  const second = helper.claim();
+  assert.deepEqual([first, second], [0, 1]);
+  parent.report(first, 60);
+  helper.finish(second);
+  assert.deepEqual(parent.progress(), { frames: 60 + units[1].frames, completed: 1 });
+  const failed = helper.claim();
+  helper.report(failed, units[failed].frames);
+  assert.equal(parent.finished(failed), false, 'the last frame does not guarantee a flushed file');
+  parent.finish(first);
+  parent.finish(parent.claim());
+  parent.finish(parent.claim());
+  assert.equal(helper.claim(), undefined);
+  assert.equal(parent.claim(), undefined);
+  assert.deepEqual(units.flatMap((_, i) => parent.finished(i) ? [] : [i]), [2]);
+  parent.finish(failed);
+  assert.deepEqual(parent.progress(), { frames: totalFrames, completed: units.length });
+});
 
 test('hard cuts produce one unit per clip without overlapping sources', () => {
   assert.deepEqual(planCpuExportUnits([12, 1, 6], 0, 30), {

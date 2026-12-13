@@ -1,9 +1,9 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { openExportWorker } from './export-worker.mjs?v=3';
-import { planCpuExportUnits } from './cpu-export-plan.mjs';
+import { canPairCpuUnits, CpuUnitQueue, planCpuExportUnits } from './cpu-export-plan.mjs?v=2';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
-import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-storage.mjs?v=2';
+import { cleanupCpuExportStorage, createCpuExportStorage, createCpuFileWriter } from './cpu-export-storage.mjs?v=3';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
@@ -219,6 +219,7 @@ function probeClip(engine, path, name) {
     audioIndex: audio?.index,
     audioOffset: videoStart - fileStart,
     duration,
+    pixels: Number(video.width) * Number(video.height),
     sourceRate: nominalRate <= 60.1 ? Math.max(averageRate, nominalRate) : (averageRate || nominalRate),
     hdr: ['smpte2084', 'arib-std-b67'].includes(video.color_transfer),
   };
@@ -266,9 +267,13 @@ function makeCommand(clips, {
   const useAlphaFade = Boolean(unit) && useFade && !hasHdr;
   // Keep the segment body in 4:2:0 and add alpha only to the incoming overlap.
   const workingFormat = useFade && !useAlphaFade ? 'yuv444p' : 'yuv420p';
-  // The graph can hold all its decoders open, so keep each decoder single-threaded.
+  // Decode the main HD source in parallel. A dissolve needs only the first
+  // few frames of its second source, so keep that decoder single-threaded.
   const inputThreads = parallel ? ['-threads:v', '1', '-thread_queue_size', '0'] : [];
-  const inputs = clips.flatMap(({ path }) => [...inputThreads, '-i', path]);
+  const inputs = clips.flatMap(({ path, hdr, pixels }, index) => {
+    const dual = threads >= 8 && (unit || clips.length === 1) && index === 0 && !hdr && pixels <= 1920 * 1080;
+    return [...(dual ? ['-threads:v', '2', '-thread_queue_size', '0'] : inputThreads), '-i', path];
+  });
   // Use slice threading for HDR and for the bounded dissolve graph of a single export unit.
   const filterThreadCount = threads >= 8 && (unit?.overlap || hasHdr) ? 4 : 1;
   const filterThreads = parallel ? ['-filter_complex_threads', String(filterThreadCount)] : [];
@@ -485,24 +490,28 @@ async function renderWithFfmpeg(options, onVideoInfo, fallbackMessage) {
   }
 }
 
-async function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBytes) {
+function mountCpuSources(engine, files, overlayBytes) {
   const logs = [];
   engine.setLogger(({ message }) => {
     if (logs.length >= 20) logs.shift();
     logs.push(message);
   });
-  const { files, frameRate: requestedFrameRate } = options;
   engine.FS.mkdir('/clips');
   // Read from the original blobs as FFmpeg requests data, without copying the inputs into MEMFS.
   engine.FS.mount(engine.FS.filesystems.WORKERFS, {
     blobs: files.map((file, index) => ({ name: `clip-${index}`, data: file })),
   }, '/clips');
+  if (overlayBytes) engine.FS.writeFile(OVERLAY_PATH, overlayBytes);
+  return logs;
+}
 
+async function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, overlayBytes) {
+  const { files, frameRate: requestedFrameRate } = options;
+  const logs = mountCpuSources(engine, files, overlayBytes);
   const sourceClips = files.map((file, index) => {
     progress(0.07 + 0.08 * index / files.length, `素材を確認中 (${index + 1}/${files.length})`);
     return probeClip(engine, `/clips/clip-${index}`, file.name);
   });
-  if (overlayBytes) engine.FS.writeFile(OVERLAY_PATH, overlayBytes);
 
   const frameRate = requestedFrameRate === 'auto'
     ? chooseExportFrameRate(sourceClips.map((clip) => clip.sourceRate))
@@ -518,7 +527,7 @@ async function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, ove
   const result = clips.length > 4 || estimatedBytes >= 1_500_000_000
     ? await renderCpuExportUnits(engine, clips, settings, encodingStage, logs)
     : renderCpuExportDirect(engine, clips, settings, encodingStage, logs);
-  onVideoInfo({ videoBitrate: result.videoBitrate, frameRate, method: 'compatible', threads });
+  onVideoInfo({ videoBitrate: result.videoBitrate, frameRate, method: 'compatible', threads, paired: result.paired });
   return result.blob;
 }
 
@@ -577,30 +586,141 @@ function renderCpuExportDirect(engine, clips, settings, stage, logs) {
   return { videoBitrate: readVideoBitrate(engine), blob: output.toBlob() };
 }
 
+async function encodeCpuUnit(engine, writer, job, index, logs, onFrames) {
+  const { clips, settings, units, totalFrames, stage } = job;
+  const unit = units[index];
+  const sources = unit.sources.map(({ clipIndex, ...range }) => ({ ...clips[clipIndex], ...range }));
+  const command = makeCommand(sources, settings, { ...unit, timelineFrames: totalFrames });
+  const label = `素材 ${index + 1}/${units.length}`;
+  reportFfmpegProgress(engine, settings.frameRate, unit.frames, `${stage} ${label}`, onFrames
+    ? { base: 0, span: unit.frames, onProgress: onFrames }
+    : { startFrame: unit.startFrame, totalFrames, span: 0.75 });
+  const name = `segment-${index}.mov`;
+  const output = await writer.createFile(name);
+  try {
+    mountFfmpegOutput(engine.FS, output, SEGMENT_PATH);
+    runFfmpeg(engine, command.args, logs, `${label} の変換に失敗しました。`);
+    if (!output.size) throw new Error(`${label} の変換結果が空です。`);
+    return { name, data: await output.finish() };
+  } finally {
+    output.close();
+    engine.FS.unlink(SEGMENT_PATH);
+  }
+}
+
+async function consumeCpuUnits(engine, writer, job, queue, logs, notify) {
+  for (let index = queue.claim(); index !== undefined; index = queue.claim()) {
+    await encodeCpuUnit(engine, writer, job, index, logs, (frames) => {
+      queue.report(index, frames);
+      notify();
+    });
+    queue.finish(index);
+    notify();
+  }
+}
+
+async function assistCpuExport({ directory, job, counters }) {
+  const writer = createCpuFileWriter(directory);
+  const core = await loadParallelFfmpeg();
+  try {
+    const { files, overlay } = job.settings;
+    const logs = mountCpuSources(core.engine, files, overlay && new Uint8Array(await overlay.arrayBuffer()));
+    const queue = new CpuUnitQueue(job.units, counters);
+    await consumeCpuUnits(core.engine, writer, job, queue, logs, () => self.postMessage({ type: 'advance' }));
+  } finally {
+    writer.close();
+    core.dispose();
+  }
+  self.postMessage({ type: 'finished' });
+}
+
+async function encodePairedCpuUnits(engine, storage, job, logs) {
+  const { units, totalFrames, settings } = job;
+  const queue = new CpuUnitQueue(units);
+  let helper;
+  try {
+    helper = new Worker(import.meta.url, { type: 'module', name: 'matchcut-second-encoder' });
+    helper.postMessage({ type: 'assist', directory: storage.directory, job, counters: queue.counters });
+  } catch {
+    helper?.terminate();
+    return undefined;
+  }
+  let last = -1;
+  let lastCount = -1;
+  let assisted = false;
+  let failed = false;
+  let idleTimer;
+  const notify = () => {
+    const { frames, completed } = queue.progress();
+    if (frames < last || (frames === last && completed <= lastCount)) return;
+    last = frames;
+    lastCount = completed;
+    const seconds = formatProgressTime(frames === totalFrames ? Math.ceil(frames / settings.frameRate) : Math.floor(frames / settings.frameRate));
+    const duration = formatProgressTime(Math.ceil(totalFrames / settings.frameRate));
+    const mode = failed ? '1区間ずつ' : '2区間並列';
+    progress(0.15 + 0.75 * frames / totalFrames,
+      `CPU互換（${settings.frameRate} fps・${mode}・${settings.threads}スレッド/区間）素材 ${completed}/${units.length} 完了（処理済み ${seconds} / ${duration}）`);
+  };
+  try {
+    let watch;
+    const done = new Promise((resolve) => {
+      const fail = () => { failed = true; resolve(false); };
+      // Wait only for the last unit still owned by the helper. A stalled
+      // worker must not leave an otherwise finished match waiting forever.
+      watch = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(fail, 120_000);
+      };
+      helper.onmessage = ({ data }) => {
+        if (data.type === 'advance') {
+          assisted = true;
+          if (idleTimer) watch();
+          notify();
+        } else if (data.type === 'finished') resolve(assisted);
+        else fail();
+      };
+      helper.onmessageerror = fail;
+      helper.onerror = (event) => { event.preventDefault(); fail(); };
+    });
+    await consumeCpuUnits(engine, storage, job, queue, logs, notify);
+    watch();
+    const paired = await done;
+    return { queue, paired, notify };
+  } finally {
+    clearTimeout(idleTimer);
+    helper.terminate();
+  }
+}
+
 async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
   const { frameRate, transitionDuration, exportId } = settings;
   const { units, totalFrames } = planCpuExportUnits(clips.map((clip) => clip.frames), transitionDuration, frameRate);
   const { FS: fs } = engine;
   const storage = await createCpuExportStorage(exportId);
   try {
+    const job = { clips, settings, units, totalFrames, stage };
+    const pair = storage.diskBacked && canPairCpuUnits(clips, settings.threads, navigator.deviceMemory)
+      ? await encodePairedCpuUnits(engine, storage, job, logs) : undefined;
     const parts = [];
     for (const [index, unit] of units.entries()) {
-      const sources = unit.sources.map(({ clipIndex, ...range }) => ({ ...clips[clipIndex], ...range }));
-      const command = makeCommand(sources, settings, { ...unit, timelineFrames: totalFrames });
-      reportFfmpegProgress(engine, frameRate, unit.frames, `${stage} 素材 ${index + 1}/${units.length}`, {
-        startFrame: unit.startFrame, totalFrames, span: 0.75,
-      });
-      const name = `segment-${index}.mov`;
-      const output = await storage.createFile(name);
-      try {
-        mountFfmpegOutput(fs, output, SEGMENT_PATH);
-        runFfmpeg(engine, command.args, logs, `素材 ${index + 1}/${units.length} の変換に失敗しました。`);
-        if (!output.size) throw new Error(`素材 ${index + 1}/${units.length} の変換結果が空です。`);
-        parts.push({ name, data: await output.finish(), path: `/segments/${name}`, startFrame: unit.startFrame, frames: unit.frames });
-      } finally {
-        output.close();
-        fs.unlink(SEGMENT_PATH);
+      let part;
+      if (pair?.queue.finished(index)) {
+        const name = `segment-${index}.mov`;
+        const handle = await storage.directory.getFileHandle(name);
+        part = { name, data: await handle.getFile() };
+      } else if (pair) {
+        // Discard only the unfinished helper output before reclaiming its space.
+        await storage.removeFile(`segment-${index}.mov`);
+        part = await encodeCpuUnit(engine, storage, job, index, logs, (frames) => {
+          pair.queue.report(index, frames);
+          pair.notify();
+        });
+        pair.queue.finish(index);
+        pair.notify();
+      } else {
+        part = await encodeCpuUnit(engine, storage, job, index, logs);
       }
+      parts.push({ ...part, path: `/segments/${part.name}`, startFrame: unit.startFrame, frames: unit.frames });
     }
 
     progress(0.90, '変換した素材を1本のMP4に結合中');
@@ -628,7 +748,7 @@ async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
       for (const part of parts) await storage.removeFile(part.name);
       parts.length = 0;
       const blob = await storage.detachOutput(file);
-      return { videoBitrate, blob };
+      return { videoBitrate, blob, paired: pair?.paired };
     } finally {
       output.close();
     }
@@ -772,7 +892,8 @@ async function renderInWorker(options) {
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.addEventListener('message', ({ data }) => {
-    void renderInWorker(data).catch((error) => {
+    const task = data.type === 'assist' ? assistCpuExport(data) : renderInWorker(data);
+    void task.catch((error) => {
       self.postMessage({ type: 'error', message: error.message, detail: String(error.cause ?? '') });
     });
   }, { once: true });
