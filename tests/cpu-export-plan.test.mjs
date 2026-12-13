@@ -1,18 +1,48 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canPairCpuUnits, CpuUnitQueue, planCpuExportUnits } from '../cpu-export-plan.mjs';
+import { cpuUnitConcurrency, CpuUnitQueue, planCpuExportUnits } from '../cpu-export-plan.mjs';
 import { planExportTimeline } from '../export-timeline.mjs';
 
-test('pair only bounded HD SDR jobs on machines with sufficient parallelism and memory', () => {
+test('allow three eight-thread encoders from 24 logical processors and cap larger machines at three', () => {
   const clips = Array.from({ length: 42 }, () => ({ pixels: 1920 * 1080, hdr: false }));
-  assert.equal(canPairCpuUnits(clips, 8, 8), true);
-  assert.equal(canPairCpuUnits(clips, 4, 16), false);
-  assert.equal(canPairCpuUnits(clips, 8, 4), false);
-  assert.equal(canPairCpuUnits(clips, 8, undefined), false);
-  assert.equal(canPairCpuUnits(clips.slice(0, 2), 8, 16), false);
-  for (const unsupported of [{ hdr: true, pixels: 1920 * 1080 }, { pixels: 3840 * 2160 }, {}]) {
-    assert.equal(canPairCpuUnits([...clips, unsupported], 8, 16), false);
+  for (const [cpus, expected] of [[undefined, 1], [8, 1], [15, 1], [16, 2], [23, 2], [24, 3], [32, 3], [64, 3]]) {
+    assert.equal(cpuUnitConcurrency(clips, 8, 8, cpus), expected);
   }
+});
+
+test('keep a single encoder for small jobs, large inputs and limited memory or thread counts', () => {
+  const clips = Array.from({ length: 42 }, () => ({ pixels: 1920 * 1080, hdr: false }));
+  assert.equal(cpuUnitConcurrency(clips, 4, 16, 24), 1);
+  assert.equal(cpuUnitConcurrency(clips, 8, 4, 24), 1);
+  assert.equal(cpuUnitConcurrency(clips, 8, undefined, 24), 1);
+  assert.equal(cpuUnitConcurrency(clips.slice(0, 3), 8, 16, 24), 1);
+  for (const unsupported of [{ hdr: true, pixels: 1920 * 1080 }, { pixels: 3840 * 2160 }, {}]) {
+    assert.equal(cpuUnitConcurrency([...clips, unsupported], 8, 16, 24), 1);
+  }
+});
+
+test('three encoders claim each unit once and can recover two interrupted outputs in source order', () => {
+  const counts = Array.from({ length: 42 }, (_, index) => 30 + (index * 37) % 120);
+  const { units, totalFrames } = planCpuExportUnits(counts, 0.25, 60);
+  const parent = new CpuUnitQueue(units);
+  const helpers = [1, 2].map(() => new CpuUnitQueue(units, structuredClone(parent.counters)));
+  const workers = [parent, ...helpers];
+  const claims = [];
+  const interrupted = [7, 23];
+  for (let i = 0; i < units.length; i++) {
+    const worker = workers[i % workers.length];
+    const index = worker.claim();
+    claims.push(index);
+    worker.report(index, units[index].frames);
+    if (!interrupted.includes(index)) worker.finish(index);
+  }
+  assert.deepEqual(claims, units.map((_, index) => index));
+  for (const worker of workers) assert.equal(worker.claim(), undefined);
+  assert.equal(parent.progress().completed, 40);
+  const pending = claims.filter((index) => !parent.finished(index));
+  assert.deepEqual(pending, interrupted);
+  for (const index of pending) parent.finish(index);
+  assert.deepEqual(parent.progress(), { frames: totalFrames, completed: 42 });
 });
 
 test('two CPU workers finish out of order and leave only the interrupted unit for recovery', () => {

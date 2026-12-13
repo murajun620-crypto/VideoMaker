@@ -1,6 +1,6 @@
 import { compareClips, getDroppedSources, getHandleSources, isVideoFile, readCaptureTime } from './clips.mjs?v=4';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo, inspectExportRoute } from './media-export.mjs?v=22';
+import { exportVideo, inspectExportRoute } from './media-export.mjs?v=23';
 import { getVideoBitrate, GPU_BOOST_BITRATE_60, gpuFixedBitrates, usesFixedVideoBitrate } from './export-timeline.mjs?v=7';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=8';
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
@@ -916,7 +916,7 @@ function formatEncoderRoute(info) {
   if (info.method === 'hardware') {
     return ['映像圧縮はWebCodecs（GPU優先）', info.routeNote].filter(Boolean).join(' · ');
   }
-  const method = info.paired ? `映像圧縮はCPU（2区間並列・各${info.threads}スレッド）`
+  const method = info.unitConcurrency > 1 ? `映像圧縮はCPU（${info.unitConcurrency}区間並列・各${info.threads}スレッド）`
     : info.threads > 1 ? `映像圧縮はCPU（${info.threads}スレッド）` : '映像圧縮はCPU';
   return [method, info.routeNote].filter(Boolean).join(' · ');
 }

@@ -18,11 +18,13 @@ export function planCpuExportUnits(frameCounts, transitionDuration, frameRate) {
   return { totalFrames, units };
 }
 
-// Each threaded FFmpeg instance reserves 1 GiB. Keep both the second instance
-// and extra decoder surfaces off smaller devices and high-resolution inputs.
-export function canPairCpuUnits(clips, threads, memoryGB) {
-  return threads >= 8 && memoryGB >= 8 && clips.length >= 4
+// Each threaded FFmpeg instance reserves 1 GiB and uses additional decoder
+// surfaces. Keep the same limits on the sources even on many-core machines.
+export function cpuUnitConcurrency(clips, threads, memoryGB, logicalProcessors) {
+  const eligible = threads === 8 && memoryGB >= 8 && logicalProcessors >= 16 && clips.length >= 4
     && clips.every((clip) => !clip.hdr && clip.pixels > 0 && clip.pixels <= 1920 * 1080);
+  if (!eligible) return 1;
+  return logicalProcessors >= 24 ? 3 : 2;
 }
 
 // Only the counters cross threads. A unit is complete once its MOV has been

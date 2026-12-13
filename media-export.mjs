@@ -1,7 +1,7 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { openExportWorker } from './export-worker.mjs?v=3';
-import { canPairCpuUnits, CpuUnitQueue, planCpuExportUnits } from './cpu-export-plan.mjs?v=2';
+import { cpuUnitConcurrency, CpuUnitQueue, planCpuExportUnits } from './cpu-export-plan.mjs?v=3';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
 import { cleanupCpuExportStorage, createCpuExportStorage, createCpuFileWriter } from './cpu-export-storage.mjs?v=3';
 import {
@@ -527,7 +527,7 @@ async function renderWithFfmpegEngine(engine, options, onVideoInfo, threads, ove
   const result = clips.length > 4 || estimatedBytes >= 1_500_000_000
     ? await renderCpuExportUnits(engine, clips, settings, encodingStage, logs)
     : renderCpuExportDirect(engine, clips, settings, encodingStage, logs);
-  onVideoInfo({ videoBitrate: result.videoBitrate, frameRate, method: 'compatible', threads, paired: result.paired });
+  onVideoInfo({ videoBitrate: result.videoBitrate, frameRate, method: 'compatible', threads, unitConcurrency: result.unitConcurrency ?? 1 });
   return result.blob;
 }
 
@@ -634,61 +634,93 @@ async function assistCpuExport({ directory, job, counters }) {
   self.postMessage({ type: 'finished' });
 }
 
-async function encodePairedCpuUnits(engine, storage, job, logs) {
-  const { units, totalFrames, settings } = job;
-  const queue = new CpuUnitQueue(units);
-  let helper;
+function startCpuHelper(number, request, notify) {
+  let worker;
   try {
-    helper = new Worker(import.meta.url, { type: 'module', name: 'matchcut-second-encoder' });
-    helper.postMessage({ type: 'assist', directory: storage.directory, job, counters: queue.counters });
+    worker = new Worker(import.meta.url, { type: 'module', name: `matchcut-encoder-${number}` });
   } catch {
-    helper?.terminate();
     return undefined;
   }
+  let assisted = false;
+  let settled = false;
+  let idleTimer;
+  const stop = () => {
+    clearTimeout(idleTimer);
+    worker.terminate();
+  };
+  const helper = { failed: false, stop };
+  const done = new Promise((resolve) => {
+    const finish = (success) => {
+      if (settled) return;
+      settled = true;
+      helper.failed = !success;
+      stop();
+      resolve(success && assisted);
+      if (!success) notify();
+    };
+    // The parent may be busy inside a synchronous FFmpeg call. Start an
+    // independent inactivity timer for each helper only when it can listen.
+    const watch = () => {
+      if (settled) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => finish(false), 120_000);
+    };
+    helper.wait = () => { watch(); return done; };
+    worker.onmessage = ({ data }) => {
+      if (settled) return;
+      if (data.type === 'advance') {
+        assisted = true;
+        if (idleTimer) watch();
+        notify();
+      } else {
+        finish(data.type === 'finished');
+      }
+    };
+    worker.onmessageerror = () => finish(false);
+    worker.onerror = (event) => { event.preventDefault(); finish(false); };
+  });
+  try {
+    worker.postMessage(request);
+    return helper;
+  } catch {
+    stop();
+    return undefined;
+  }
+}
+
+async function encodeParallelCpuUnits(engine, storage, job, logs, concurrency) {
+  const { units, totalFrames, settings } = job;
+  const queue = new CpuUnitQueue(units);
+  const helpers = [];
   let last = -1;
   let lastCount = -1;
-  let assisted = false;
-  let failed = false;
-  let idleTimer;
+  let lastConcurrency = 0;
   const notify = () => {
     const { frames, completed } = queue.progress();
-    if (frames < last || (frames === last && completed <= lastCount)) return;
+    const available = 1 + helpers.filter((helper) => !helper.failed).length;
+    if (frames < last || (frames === last && completed <= lastCount && available === lastConcurrency)) return;
     last = frames;
     lastCount = completed;
+    lastConcurrency = available;
     const seconds = formatProgressTime(frames === totalFrames ? Math.ceil(frames / settings.frameRate) : Math.floor(frames / settings.frameRate));
     const duration = formatProgressTime(Math.ceil(totalFrames / settings.frameRate));
-    const mode = failed ? '1区間ずつ' : '2区間並列';
+    const mode = available > 1 ? `${available}区間並列` : '1区間ずつ';
     progress(0.15 + 0.75 * frames / totalFrames,
       `CPU互換（${settings.frameRate} fps・${mode}・${settings.threads}スレッド/区間）素材 ${completed}/${units.length} 完了（処理済み ${seconds} / ${duration}）`);
   };
   try {
-    let watch;
-    const done = new Promise((resolve) => {
-      const fail = () => { failed = true; resolve(false); };
-      // Wait only for the last unit still owned by the helper. A stalled
-      // worker must not leave an otherwise finished match waiting forever.
-      watch = () => {
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(fail, 120_000);
-      };
-      helper.onmessage = ({ data }) => {
-        if (data.type === 'advance') {
-          assisted = true;
-          if (idleTimer) watch();
-          notify();
-        } else if (data.type === 'finished') resolve(assisted);
-        else fail();
-      };
-      helper.onmessageerror = fail;
-      helper.onerror = (event) => { event.preventDefault(); fail(); };
-    });
+    const request = { type: 'assist', directory: storage.directory, job, counters: queue.counters };
+    for (let number = 2; number <= concurrency; number++) {
+      const helper = startCpuHelper(number, request, notify);
+      if (!helper) break;
+      helpers.push(helper);
+    }
+    if (!helpers.length) return undefined;
     await consumeCpuUnits(engine, storage, job, queue, logs, notify);
-    watch();
-    const paired = await done;
-    return { queue, paired, notify };
+    const results = await Promise.all(helpers.map((helper) => helper.wait()));
+    return { queue, unitConcurrency: 1 + results.filter(Boolean).length, notify };
   } finally {
-    clearTimeout(idleTimer);
-    helper.terminate();
+    for (const helper of helpers) helper.stop();
   }
 }
 
@@ -699,24 +731,25 @@ async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
   const storage = await createCpuExportStorage(exportId);
   try {
     const job = { clips, settings, units, totalFrames, stage };
-    const pair = storage.diskBacked && canPairCpuUnits(clips, settings.threads, navigator.deviceMemory)
-      ? await encodePairedCpuUnits(engine, storage, job, logs) : undefined;
+    const concurrency = storage.diskBacked
+      ? cpuUnitConcurrency(clips, settings.threads, navigator.deviceMemory, navigator.hardwareConcurrency) : 1;
+    const parallel = concurrency > 1 ? await encodeParallelCpuUnits(engine, storage, job, logs, concurrency) : undefined;
     const parts = [];
     for (const [index, unit] of units.entries()) {
       let part;
-      if (pair?.queue.finished(index)) {
+      if (parallel?.queue.finished(index)) {
         const name = `segment-${index}.mov`;
         const handle = await storage.directory.getFileHandle(name);
         part = { name, data: await handle.getFile() };
-      } else if (pair) {
+      } else if (parallel) {
         // Discard only the unfinished helper output before reclaiming its space.
         await storage.removeFile(`segment-${index}.mov`);
         part = await encodeCpuUnit(engine, storage, job, index, logs, (frames) => {
-          pair.queue.report(index, frames);
-          pair.notify();
+          parallel.queue.report(index, frames);
+          parallel.notify();
         });
-        pair.queue.finish(index);
-        pair.notify();
+        parallel.queue.finish(index);
+        parallel.notify();
       } else {
         part = await encodeCpuUnit(engine, storage, job, index, logs);
       }
@@ -748,7 +781,7 @@ async function renderCpuExportUnits(engine, clips, settings, stage, logs) {
       for (const part of parts) await storage.removeFile(part.name);
       parts.length = 0;
       const blob = await storage.detachOutput(file);
-      return { videoBitrate, blob, paired: pair?.paired };
+      return { videoBitrate, blob, unitConcurrency: parallel?.unitConcurrency };
     } finally {
       output.close();
     }
