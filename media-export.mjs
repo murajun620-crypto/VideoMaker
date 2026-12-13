@@ -7,7 +7,7 @@ import { cleanupCpuExportStorage, createCpuExportStorage } from './cpu-export-st
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
-} from './export-timeline.mjs?v=6';
+} from './export-timeline.mjs?v=7';
 
 const CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js';
 const PARALLEL_CORE_URL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core-mt@0.12.10/dist/esm/ffmpeg-core.js';
@@ -729,7 +729,7 @@ async function renderInWorker(options) {
     const preparer = createVideoPreparer(options, onHardwareProgress);
     try {
       progress(0.01, 'ハードウェア支援を確認中');
-      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=11');
+      const { renderHardwareVideo } = await import('./hardware-export.mjs?v=12');
       const output = await renderHardwareVideo({
         ...options,
         frameRate,
@@ -748,8 +748,7 @@ async function renderInWorker(options) {
       if (!blob.size) throw new Error('書き出したMP4が空です。');
     } catch (error) {
       blob = undefined;
-      const reason = error?.routeReason || (error?.code === 'GPU_FIXED_BITRATE_UNAVAILABLE'
-        ? 'GPUで16 Mbpsを維持できませんでした' : error?.message || 'GPU処理を開始できませんでした');
+      const reason = error?.routeReason || error?.message || 'GPU処理を開始できませんでした';
       fallbackMessage = reason;
     } finally {
       await preparer.dispose();

@@ -1,7 +1,7 @@
 import { compareClips, getDroppedSources, getHandleSources, isVideoFile, readCaptureTime } from './clips.mjs?v=4';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo, inspectExportRoute } from './media-export.mjs?v=20';
-import { getVideoBitrate, usesFixedVideoBitrate } from './export-timeline.mjs?v=6';
+import { exportVideo, inspectExportRoute } from './media-export.mjs?v=21';
+import { getVideoBitrate, GPU_BOOST_BITRATE_60, gpuFixedBitrates, usesFixedVideoBitrate } from './export-timeline.mjs?v=7';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=8';
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
@@ -118,9 +118,11 @@ function updateVideoBitrate() {
     const mbps = getVideoBitrate(height, rate, profile) / 1_000_000;
     const fixed = usesFixedVideoBitrate(height, rate, profile);
     if (fixed && profile === 'gpu-balanced' && mode !== 'compatible') {
-      return '固定16・12・10・8 Mbpsを順に試し、いずれも使えない場合は可変16 Mbps目標';
+      const rates = gpuFixedBitrates(rate).map((value) => value / 1_000_000).join('・');
+      const variable = rate === 60 ? `${mbps}〜${GPU_BOOST_BITRATE_60 / 1_000_000}` : mbps;
+      return `固定${rates} Mbpsを優先（非対応時は可変${variable} Mbps目標）`;
     }
-    return `${mbps} Mbps${fixed ? '（固定）' : ''}`;
+    return `${fixed ? '固定' : '可変'}${mbps} Mbps`;
   };
   const rates = fps === 'auto' ? `30 fpsで${target(30)}、60 fpsで${target(60)}` : target(fps);
   byId('video-bitrate').textContent = `映像ビットレートの目安 ${rates}`;
@@ -918,6 +920,13 @@ function formatEncoderRoute(info) {
   return [method, info.routeNote].filter(Boolean).join(' · ');
 }
 
+function formatVideoRate({ frameRate: fps, videoBitrate } = {}, height) {
+  return [
+    Number.isFinite(fps) && fps > 0 ? `${height}p・${fps} fps` : '',
+    Number.isFinite(videoBitrate) && videoBitrate > 0 ? `映像実測 ${(videoBitrate / 1_000_000).toFixed(2)} Mbps` : '',
+  ].filter(Boolean).join(' · ');
+}
+
 exportButton.addEventListener('click', async () => {
   const selection = selectedClips();
   if (editorBusy() || !selection.length || selection.some((clip) => !clip.file)) return;
@@ -957,13 +966,7 @@ exportButton.addEventListener('click', async () => {
     });
     const youtubeMetadata = createYouTubeMetadata(title);
     const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
-    const { frameRate: fps, videoBitrate } = videoInfo ?? {};
-    const summary = [
-      filename,
-      formatSize(blob.size),
-      Number.isFinite(fps) && fps > 0 ? `${output.resolution}p・${fps} fps` : '',
-      Number.isFinite(videoBitrate) && videoBitrate > 0 ? `映像 ${(videoBitrate / 1_000_000).toFixed(1)} Mbps` : '',
-    ].filter(Boolean).join(' · ');
+    const summary = [filename, formatSize(blob.size), formatVideoRate(videoInfo, output.resolution)].filter(Boolean).join(' · ');
     result = { blob, url: URL.createObjectURL(blob), filename, youtubeMetadata, summary };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {
       link.href = result.url;
@@ -999,7 +1002,7 @@ batchPanel = setupBatchPanel({
     exportVideo({
       clips, ...title, ...output, signal, onProgress, onRouteNote,
       onVideoInfo: (info) => {
-        onRouteNote(formatEncoderRoute(info));
+        onRouteNote([formatEncoderRoute(info), formatVideoRate(info, output.resolution)].filter(Boolean).join(' · '));
       },
     }),
   uploadVideo: ({ youtube }, context) => uploadQueueVideo({ ...context, settings: youtube }),

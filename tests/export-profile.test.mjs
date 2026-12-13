@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chooseExportFrameRate, getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
+  chooseExportFrameRate, getVideoBitrate, gpuFixedBitrates, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
 } from '../export-timeline.mjs';
 import { prepareHardwareAudio } from '../hardware-audio.mjs';
 import { exportVideo } from '../media-export.mjs';
@@ -37,16 +37,19 @@ test('accepts the supported export quality profiles', async () => {
   await assert.rejects(exportVideo({ clips: [{}], qualityProfile: 'other' }), /画質/);
 });
 
-test('1080p30 starts at fixed 16 Mbps in high and GPU-adaptive quality', () => {
+test('1080p starts at fixed 16/24 Mbps in high and GPU-adaptive quality', () => {
   for (const height of [480, 720, 1080]) {
     for (const fps of [30, 60]) {
-      assert.equal(usesFixedVideoBitrate(height, fps, 'high'), height === 1080 && fps === 30);
-      assert.equal(usesFixedVideoBitrate(height, fps, 'gpu-balanced'), height === 1080 && fps === 30);
+      assert.equal(usesFixedVideoBitrate(height, fps, 'high'), height === 1080);
+      assert.equal(usesFixedVideoBitrate(height, fps, 'gpu-balanced'), height === 1080);
       assert.equal(getVideoBitrate(height, fps, 'gpu-balanced'), getVideoBitrate(height, fps, 'high'));
       assert.equal(usesFixedVideoBitrate(height, fps, 'youtube'), false);
     }
   }
   assert.equal(getVideoBitrate(1080, 30, 'high'), 16_000_000);
+  assert.equal(getVideoBitrate(1080, 60, 'high'), 24_000_000);
+  assert.deepEqual(gpuFixedBitrates(30), [16_000_000, 12_000_000, 10_000_000, 8_000_000]);
+  assert.deepEqual(gpuFixedBitrates(60), [24_000_000, 20_000_000, 16_000_000]);
 });
 
 test('transition duration follows the output frame rate', () => {

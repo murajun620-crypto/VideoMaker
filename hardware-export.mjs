@@ -1,13 +1,12 @@
 import { inspectHardwareAudio, prepareHardwareAudio } from './hardware-audio.mjs?v=5';
 import {
-  chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_SAMPLE_RATE, getVideoBitrate, planExportTimeline,
+  chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_SAMPLE_RATE, getVideoBitrate, GPU_BOOST_BITRATE_60, gpuFixedBitrates, planExportTimeline,
   usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
-} from './export-timeline.mjs?v=6';
+} from './export-timeline.mjs?v=7';
 import { Mp4OutputFile } from './mp4-output.mjs';
 import { getTitleOpacity } from './match-details.mjs?v=3';
 
 const MEDIABUNNY_URL = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/dist/bundles/mediabunny.min.mjs';
-const LOWER_FIXED_BITRATES = [12_000_000, 10_000_000, 8_000_000];
 
 function* sourceTimestamps(clip, frames, frameRate, startFrame) {
   const first = clip.videoFirstTimestamp ?? clip.firstTimestamp;
@@ -104,6 +103,11 @@ function probeMeasurement({ observedBitrate, measuredPackets, sampleSeconds }) {
   return `${(observedBitrate / 1_000_000).toFixed(2)} Mbps（${sampleSeconds}秒・${measuredPackets}パケット）`;
 }
 
+function representativeClip(clips) {
+  const eligible = (clip, seconds) => !clip.prepareReason && clip.endTimestamp - clip.firstTimestamp >= seconds;
+  return clips.find((clip) => eligible(clip, 4)) ?? clips.find((clip) => eligible(clip, 2));
+}
+
 function fixedBitrateError(cause, requestedBitrate, measurement) {
   const target = requestedBitrate / 1_000_000;
   const reason = measurement
@@ -117,7 +121,7 @@ function fixedBitrateError(cause, requestedBitrate, measurement) {
 
 async function runEncoderProbe(media, context, encoding, frameRate, fixedBitrate, sampleClip) {
   const clipFrames = sampleClip ? Math.floor((sampleClip.endTimestamp - sampleClip.firstTimestamp) * frameRate) : 0;
-  const stream = !fixedBitrate && clipFrames >= 2 * frameRate
+  const stream = clipFrames >= 2 * frameRate
     ? { clip: sampleClip, slot: { frames: clipFrames, startFrame: 0 } }
     : null;
   const warmupSeconds = fixedBitrate || stream ? 1 : 0;
@@ -164,8 +168,8 @@ async function runEncoderProbe(media, context, encoding, frameRate, fixedBitrate
     await output.finalize();
   } catch (cause) {
     await output?.cancel().catch(() => {});
-    if (fixedBitrate) throw fixedBitrateError(cause, encoding.bitrate);
     if (cause?.routeReason) throw cause;
+    if (fixedBitrate) throw fixedBitrateError(cause, encoding.bitrate);
     throw routeError('GPU優先の短いH.264エンコード試験に失敗しました。', cause);
   } finally {
     await stream?.iterator?.return().catch(() => {});
@@ -206,12 +210,15 @@ async function tryRate(media, context, settings, frameRate, onProgress, sampleCl
   }
   try {
     const measurement = await runEncoderProbe(media, context, encoding, frameRate, fixed, sampleClip);
+    // A busy scene alone can make variable output look like constant bitrate.
+    if (fixed && sampleClip) await runEncoderProbe(media, context, encoding, frameRate, true);
     let note = `${settingNote}でGPU優先のH.264出力を確認（${measurement.measuredPackets}フレーム）`;
     if (fixed) note = `${settingNote}に合格（実測 ${probeMeasurement(measurement)}）`;
     if (measurement.sampleLabel) {
       const seconds = Number(measurement.sampleSeconds.toFixed(2));
       const observed = (measurement.observedBitrate / 1_000_000).toFixed(2);
-      note = `${settingNote}の実素材試験は${measurement.sampleLabel}の${seconds}秒で実測${observed} Mbps。全編の平均は映像の動きで変わります`;
+      note = `${settingNote}の実素材試験は${measurement.sampleLabel}の${seconds}秒で実測${observed} Mbps`;
+      if (!fixed) note += '。全編の平均は映像の動きで変わります';
     }
     return { encoding, note, measurement };
   } catch (error) {
@@ -226,26 +233,30 @@ async function chooseHardwareEncoding(media, context, settings, frameRate, { ins
   if (settings.bitrateMode !== 'constant') {
     const bitrateNote = balanced ? `GPUの可変${settings.bitrate / 1_000_000} Mbps目標` : undefined;
     if (!inspectOnly) return { bitrateNote, encoding: await availableAvcEncoding(media, context, settings, frameRate) };
-    const variable = await tryRate(media, context, settings, frameRate, onProgress);
+    const variable = await tryRate(media, context, settings, frameRate, onProgress, sampleClip);
     if (variable.error) throw variable.error;
     return { encoding: variable.encoding, encoderNote: variable.note, bitrateNote };
   }
 
-  const primary = await tryRate(media, context, settings, frameRate, onProgress);
+  // At 1080p60 the driver may accept 24 Mbps but deliver much less on a match.
+  // Probe the same section for every candidate, before opening the final MP4.
+  const matchSample = frameRate === 60 ? sampleClip : undefined;
+  const primary = await tryRate(media, context, settings, frameRate, onProgress, matchSample);
   if (primary.encoding) {
     const target = settings.bitrate / 1_000_000;
     return {
       encoding: primary.encoding,
-      encoderNote: `GPUの固定${target} Mbps事前試験に合格。実測 ${probeMeasurement(primary.measurement)}`,
-      bitrateNote: balanced ? `GPUの固定${target} Mbps設定` : undefined,
+      encoderNote: matchSample ? primary.note : `GPUの固定${target} Mbps事前試験に合格。実測 ${probeMeasurement(primary.measurement)}`,
+      bitrateNote: `GPUの固定${target} Mbps設定`,
     };
   }
   if (!inspectOnly && !balanced) throw primary.error;
 
   const notes = [primary.note];
   let successful;
-  for (const bitrate of LOWER_FIXED_BITRATES) {
-    const trial = await tryRate(media, context, { ...settings, bitrate }, frameRate, onProgress);
+  const fixedRates = gpuFixedBitrates(frameRate);
+  for (const bitrate of fixedRates.slice(1)) {
+    const trial = await tryRate(media, context, { ...settings, bitrate }, frameRate, onProgress, matchSample);
     notes.push(trial.note);
     if (trial.encoding) {
       successful = trial;
@@ -253,19 +264,31 @@ async function chooseHardwareEncoding(media, context, settings, frameRate, { ins
     }
   }
   if (!successful) {
-    const representative = inspectOnly ? sampleClip : undefined;
+    const representative = inspectOnly ? sampleClip : matchSample;
     const variable = await tryRate(media, context, { ...settings, bitrateMode: 'variable' }, frameRate, onProgress, representative);
     notes.push(variable.note);
-    successful ??= variable.encoding ? variable : undefined;
+    if (variable.encoding) successful = variable;
+    // Only request more bits if this driver undershoots on the actual clip.
+    // Keep the original setting if the higher target has no meaningful effect.
+    if (matchSample && variable.measurement?.observedBitrate < fixedRates.at(-1)) {
+      const boosted = await tryRate(media, context, {
+        ...settings, bitrate: GPU_BOOST_BITRATE_60, bitrateMode: 'variable',
+      }, frameRate, onProgress, matchSample);
+      notes.push(boosted.note);
+      if (boosted.measurement?.observedBitrate > variable.measurement.observedBitrate * 1.1) successful = boosted;
+    }
   }
   const encoderNote = `GPUレート試験（${notes.join(' · ')}）`;
   if (!successful) throw routeError(encoderNote, primary.error);
   const target = successful.encoding.bitrate / 1_000_000;
-  const bitrateNote = successful.encoding.bitrateMode === 'constant' ? `GPUの固定${target} Mbps設定` : `GPUの可変${target} Mbps目標`;
+  const setting = successful.encoding.bitrateMode === 'constant' ? `GPUの固定${target} Mbps設定` : `GPUの可変${target} Mbps目標`;
+  const lowRate = matchSample && successful.measurement.observedBitrate < fixedRates.at(-1) * 0.9;
   if (!balanced) {
-    throw routeError(`${encoderNote} · 画質を「GPU向け自動」にすると${bitrateNote}で書き出せる見込みです。`, primary.error);
+    if (lowRate) throw routeError(`${encoderNote} · GPUの実測値が低いため「高画質」ではCPUで固定24 Mbpsを使います。`, primary.error);
+    throw routeError(`${encoderNote} · 画質を「GPU向け自動」にすると${setting}で書き出せる見込みです。`, primary.error);
   }
-  return { encoding: successful.encoding, encoderNote: `${bitrateNote}を選択 · ${encoderNote}`, bitrateNote };
+  const warning = lowRate ? ' · 試験の実測値が低めです。固定24 Mbpsには「高画質」と「CPU互換」を選んでください。' : '';
+  return { encoding: successful.encoding, encoderNote: `${setting}を選択 · ${encoderNote}${warning}`, bitrateNote: setting };
 }
 
 function makeVideoIterator(media, stream, frameRate, startFrame) {
@@ -546,7 +569,7 @@ export async function renderHardwareVideo({
     context.imageSmoothingQuality = 'high';
     const { encoding, encoderNote, bitrateNote } = await chooseHardwareEncoding(media, context, settings, frameRate, {
       inspectOnly, balanced: qualityProfile === 'gpu-balanced', onProgress,
-      sampleClip: inspectOnly && clips.find((clip) => !clip.prepareReason && clip.endTimestamp - clip.firstTimestamp >= 2),
+      sampleClip: inspectOnly || (fixedBitrate && frameRate === 60) ? representativeClip(clips) : undefined,
     });
     if (inspectOnly) {
       const checkedClips = await inspectVideoDecoding(media, clips, frameRate, onProgress);
@@ -596,11 +619,14 @@ export async function renderHardwareVideo({
     ];
     await Promise.all(tracksWriting);
 
-    const routeNote = videoRouteNote(clips, audio?.routeNote, bitrateNote);
+    let routeNote = videoRouteNote(clips, audio?.routeNote, bitrateNote);
     onProgress(0.98, 'MP4を作成中', routeNote);
     await output.finalize();
     if (!file.size) throw routeError('GPUで作成したMP4が空です。');
     const videoBitrate = Math.round(videoBytes * 8 * frameRate / timeline.totalFrames);
+    if (fixedBitrate && frameRate === 60 && videoBitrate < gpuFixedBitrates(frameRate).at(-1) * 0.9) {
+      routeNote += ' · GPUの実測値が低めです。固定24 Mbpsには「高画質」と「CPU互換」を選んでください。';
+    }
     onVideoInfo({ videoBitrate, frameRate, method: 'hardware', routeNote });
     return file.toBlob();
   } catch (error) {

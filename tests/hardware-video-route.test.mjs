@@ -288,7 +288,7 @@ test('distinguishes hardware encoder unavailability from a fixed bitrate failure
     error.code === 'GPU_FIXED_BITRATE_UNAVAILABLE' && /16 Mbps/.test(error.routeReason));
 });
 
-test('inspects mixed inputs with a four-frame encode test and skips clip conversion', async () => {
+test('inspects mixed inputs with a four-frame VBR test when all clips are short and skips conversion', async () => {
   events = [];
   const info = await renderHardwareVideo({
     files: [
@@ -296,7 +296,7 @@ test('inspects mixed inputs with a four-frame encode test and skips clip convers
       { name: 'software.mov', softwareOnly: true },
       { name: 'hdr.mov', transfer: 'hlg' },
     ],
-    width: 1920, height: 1080, frameRate: 60, transitionDuration: 0.2, inspectOnly: true,
+    width: 1920, height: 1080, frameRate: 60, qualityProfile: 'youtube', transitionDuration: 0.2, inspectOnly: true,
     prepareVideoClip() { assert.fail('Inspecting should not convert input clips.'); },
     onVideoInfo() { assert.fail('Inspecting should not report a completed video.'); },
   });
@@ -308,6 +308,75 @@ test('inspects mixed inputs with a four-frame encode test and skips clip convers
   assert.equal(events.filter(({ encoded }) => encoded !== undefined).length, 4);
   assert.deepEqual(events.flatMap(({ readerClosed }) => readerClosed ?? []), ['audio-44100.mov', 'software.mov']);
   assert.equal(events.filter(({ disposed }) => disposed).length, 3);
+});
+
+const fullHd60 = { width: 1920, height: 1080, frameRate: 60, qualityProfile: 'gpu-balanced' };
+
+test('1080p60 checks real frames from the middle of the same clip for inspection and export', async () => {
+  const files = [{ name: 'short.mov', duration: 2 }, { name: 'match.mov', duration: 6, start: 1 }];
+  events = [];
+  encodedPacketBytes = 50_000;
+  try {
+    const result = await renderHardwareVideo({ files, ...fullHd60, inspectOnly: true });
+    assert.match(result.summary, /固定24 Mbps.*実素材試験.*match\.mov.*3秒.*実測24\.00 Mbps/);
+    assert.equal(events.filter(({ encoded }) => encoded !== undefined).length, 480);
+    const sample = events.filter(({ read }) => read);
+    assert.equal(sample[0].read, 'match.mov');
+    assert.equal(sample[0].timestamp, 1 + 60.5 / 60);
+    const info = await run(files, fullHd60);
+    assert.equal(info.videoBitrate, 24_000_000);
+    assert.deepEqual(events.filter(({ read }) => read).slice(0, 240), sample);
+    assert.deepEqual(events.filter(({ encoder }) => encoder).map(({ bitrate, bitrateMode }) => [bitrate, bitrateMode]),
+      [[24_000_000, 'constant'], [24_000_000, 'constant'], [24_000_000, 'constant']]);
+  } finally {
+    encodedPacketBytes = 100;
+  }
+});
+
+test('1080p60 high rejects a 6 Mbps GPU before rendering the match, and balanced tries a lower fixed rate', async () => {
+  const files = [{ name: 'match.mov', duration: 5 }];
+  encodedPacketBytes = ({ bitrate }) => bitrate === 20_000_000 ? 41_667 : 12_610;
+  try {
+    await assert.rejects(run(files, { ...fullHd60, qualityProfile: 'high' }), (error) =>
+      error.code === 'GPU_FIXED_BITRATE_UNAVAILABLE' && /24 Mbps.*6\.05 Mbps/.test(error.routeReason));
+    assert.equal(events.filter(({ encoded }) => encoded !== undefined).length, 240);
+    const info = await run(files, fullHd60);
+    assert.match(info.routeNote, /GPUの固定20 Mbps設定/);
+    assert.equal(info.videoBitrate, 20_000_160);
+  } finally {
+    encodedPacketBytes = 100;
+  }
+});
+
+test('1080p60 high checks low-motion output even when real frames meet the target', async () => {
+  let packets = 0;
+  encodedPacketBytes = () => ++packets <= 240 ? 50_000 : 12_610;
+  try {
+    await assert.rejects(run([{ name: 'match.mov', duration: 5 }], { ...fullHd60, qualityProfile: 'high' }),
+      (error) => error.code === 'GPU_FIXED_BITRATE_UNAVAILABLE' && /6\.05 Mbps/.test(error.routeReason));
+    assert.equal(packets, 480);
+    assert.equal(events.filter(({ read }) => read).length, 240);
+  } finally {
+    encodedPacketBytes = 100;
+  }
+});
+
+test('1080p60 adaptive measures boosted VBR on the same clip and selects it only when it helps', async () => {
+  try {
+    for (const boostedBytes of [12_610, 40_000]) {
+      encodedPacketBytes = ({ bitrate }) => bitrate === 40_000_000 ? boostedBytes : 12_610;
+      const info = await run([{ name: 'match.mov', duration: 5 }], fullHd60);
+      const improved = boostedBytes === 40_000;
+      assert.equal(info.videoBitrate, boostedBytes * 8 * 60);
+      assert.deepEqual(events.filter(({ encoder }) => encoder).map(({ bitrate, bitrateMode }) => [bitrate, bitrateMode]), [
+        [24_000_000, 'constant'], [20_000_000, 'constant'], [16_000_000, 'constant'],
+        [24_000_000, 'variable'], [40_000_000, 'variable'], [improved ? 40_000_000 : 24_000_000, 'variable'],
+      ]);
+      assert.equal(info.routeNote.includes('実測値が低め'), !improved);
+    }
+  } finally {
+    encodedPacketBytes = 100;
+  }
 });
 
 test('reports the measured fixed bitrate and packet count in a preflight', async () => {

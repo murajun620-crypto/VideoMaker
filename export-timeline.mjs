@@ -34,8 +34,16 @@ export function getVideoBitrate(height, frameRate, qualityProfile = DEFAULT_QUAL
 }
 
 export function usesFixedVideoBitrate(height, frameRate, qualityProfile) {
-  return height === 1080 && frameRate === 30 && (qualityProfile === 'high' || qualityProfile === 'gpu-balanced');
+  return height === 1080 && (frameRate === 30 || frameRate === 60)
+    && (qualityProfile === 'high' || qualityProfile === 'gpu-balanced');
 }
+
+export function gpuFixedBitrates(frameRate) {
+  const target = getVideoBitrate(1080, frameRate, 'gpu-balanced');
+  return frameRate === 60 ? [target, 20_000_000, 16_000_000] : [target, 12_000_000, 10_000_000, 8_000_000];
+}
+
+export const GPU_BOOST_BITRATE_60 = 40_000_000;
 
 export function planExportTimeline(frameCounts, transitionDuration, frameRate = EXPORT_FRAME_RATE) {
   const transitionFrames = Math.max(0, Math.round(Number(transitionDuration) * frameRate) || 0);
