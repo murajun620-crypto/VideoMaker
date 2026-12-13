@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.9.6">
+  <meta name="matchcut-version" content="1.10.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=12">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=34"></script>
+  <script type="module" src="./app.mjs?v=35"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,6 +36,7 @@
       </h1>
       <div class="header-actions">
         <button id="youtube-settings" class="button button-quiet" type="button"><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg>YouTube連携</button>
+        <button id="upload-saved-mp4" class="button button-secondary" type="button">保存済みMP4を投稿</button>
         <button id="export-button" class="button button-primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>MP4を書き出す</button>
       </div>
     </div>
@@ -55,6 +56,7 @@
         <a id="open-update" class="button button-secondary" target="_blank" rel="noopener" hidden>最新版を開く</a>
       </div>
       <p id="project-message" class="notice project-notice" role="status" hidden></p>
+      <p id="saved-mp4-error" class="notice" role="alert" hidden></p>
       <p id="update-message" class="notice update-notice" role="status" hidden></p>
     </div>
     <div class="editor-grid">
@@ -167,6 +169,7 @@
         </div>
         <p id="batch-download-note" class="notice" hidden>各試合のMP4をブラウザのダウンロード先に保存します。複数ファイルのダウンロードを求められた場合は許可してください。</p>
         <p id="batch-tab-note" class="notice" hidden>ページを再読み込みするとキューは消えます。投稿が終わるまでこのタブを開いてください。</p>
+        <p id="batch-wake" class="notice" role="status" hidden></p>
       </div>
     </section>
 
@@ -178,6 +181,7 @@
           <span id="export-percent">0%</span>
         </div>
         <p id="export-message" class="notice" role="status"></p>
+        <p id="export-wake" class="notice" role="status" hidden></p>
         <p id="export-route" class="notice" hidden></p>
         <div class="result-actions">
           <button id="cancel-export" class="button button-secondary" type="button" hidden>キャンセル</button>
@@ -225,8 +229,11 @@
         <button id="close-youtube" class="icon-button" type="button" aria-label="閉じる"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
       <p id="queue-youtube-message" class="notice" role="status" hidden></p>
+      <input type="file" id="saved-mp4-picker" accept=".mp4,video/mp4" hidden>
       <div id="studio-option" class="studio-option" hidden>
-        <p>YouTube Studioで投稿する場合は、下のタイトルと概要を貼り付け、公開設定と子ども向け設定を選択してください。</p>
+        <p id="studio-help">YouTube Studioで投稿する場合は、下のタイトルと概要を貼り付け、公開設定と子ども向け設定を選択してください。</p>
+        <p id="saved-mp4-note" hidden></p>
+        <button id="change-saved-mp4" type="button" class="button button-secondary" hidden>別のMP4を選ぶ</button>
         <a id="studio-download" class="button button-secondary" download>MP4を保存</a>
         <a class="button button-secondary" href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studioを開く</a>
       </div>
@@ -289,6 +296,8 @@
           <p class="youtube-policy">チャンネルを選ぶときに、動画の投稿と再生リストへの追加に必要な権限をまとめて確認します。</p>
           <p id="youtube-playlist-message" class="notice" role="status" hidden></p>
           <div class="progress-row" id="upload-progress-row" hidden><progress id="upload-progress" max="1" value="0" aria-label="YouTubeアップロードの進捗"></progress><span id="upload-percent">0%</span></div>
+          <p id="upload-wake" class="notice" role="status" hidden></p>
+          <p id="resume-upload-note" class="notice" role="status" hidden></p>
           <p class="youtube-policy">アップロードを実行すると、動画が <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube利用規約</a>（コミュニティ ガイドラインを含む）に準拠していることを表明したことになります。他者の著作権やプライバシーを侵害しないでください。</p>
           <div class="result-actions"><button id="youtube-submit" class="button button-primary" type="submit" disabled>アップロード</button></div>
         </div>
@@ -301,7 +310,7 @@
           <button id="cancel-upload" class="button button-secondary" type="button" hidden>キャンセル</button>
         </div>
       </form>
-      <p class="youtube-policy">直接アップロードでは、書き出した動画と入力内容を YouTube に送信します。</p>
+      <p class="youtube-policy">直接アップロードでは、投稿するMP4と入力内容を YouTube に送信します。</p>
       <div class="result-actions"><button id="revoke-youtube" class="button button-secondary" type="button" hidden>選択中のチャンネルの連携を解除</button><a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer">Googleアカウントで接続を管理</a></div>
     </div>
   </dialog>

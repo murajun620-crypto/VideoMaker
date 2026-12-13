@@ -5,6 +5,8 @@ const UPLOAD_ORIGINS = ['https://www.googleapis.com', 'https://youtube.googleapi
 const AUTHORIZATION_TIMEOUT = 90_000;
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const RETRY_LIMIT = 5;
+const SHORT_RETRY_DELAYS = [500, 1000];
+const RETRYABLE_STATUSES = new Set([0, 429, 500, 502, 503, 504]);
 const PRIVACY_VALUES = ['private', 'unlisted', 'public'];
 export const DEFAULT_YOUTUBE_PRIVACY = 'unlisted';
 
@@ -171,6 +173,16 @@ function request(method, url, { headers, body, signal, onProgress, timeout = 300
   });
 }
 
+async function requestWithShortRetries(method, url, options) {
+  let response = await request(method, url, options);
+  for (const delay of SHORT_RETRY_DELAYS) {
+    if (!RETRYABLE_STATUSES.has(response.status)) break;
+    await waitForRetry(delay, options.signal);
+    response = await request(method, url, options);
+  }
+  return response;
+}
+
 function readResponse(response) {
   try {
     return JSON.parse(response.responseText);
@@ -197,7 +209,9 @@ async function youtubeData(resource, params, accessToken, signal, body) {
   url.search = new URLSearchParams(params).toString();
   const headers = { Authorization: `Bearer ${accessToken}` };
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await request(body ? 'POST' : 'GET', url, { headers, body: body && JSON.stringify(body), signal });
+  const response = body
+    ? await request('POST', url, { headers, body: JSON.stringify(body), signal })
+    : await requestWithShortRetries('GET', url, { headers, signal });
   const data = readResponse(response);
   if (response.status >= 200 && response.status < 300 && data) return data;
   const reason = data?.error?.errors?.[0]?.reason;
@@ -254,14 +268,23 @@ export async function addVideoToPlaylist({ accessToken, playlistId, videoId, sig
 function waitForRetry(milliseconds, signal) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const timeout = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, milliseconds);
-    const abort = () => {
+    // On wake, the network adapter may take longer to reconnect than the retry delay.
+    const offline = globalThis.navigator?.onLine === false && typeof globalThis.addEventListener === 'function';
+    const timeout = setTimeout(finish, offline ? Math.max(milliseconds, 30000) : milliseconds);
+    function cleanup() {
       clearTimeout(timeout);
+      if (offline) globalThis.removeEventListener('online', finish);
+      signal?.removeEventListener('abort', abort);
+    }
+    function finish() {
+      cleanup();
+      resolve();
+    }
+    const abort = () => {
+      cleanup();
       reject(signal.reason ?? new DOMException('アップロードを中止しました。', 'AbortError'));
     };
+    if (offline) globalThis.addEventListener('online', finish, { once: true });
     signal?.addEventListener('abort', abort, { once: true });
   });
 }
@@ -283,7 +306,8 @@ export async function uploadToYouTube({
   onProgress(0);
   let location = sessionUrl;
   if (!location) {
-    const initial = await request('POST', uploadUrl, {
+    // This request sends only metadata. Video bytes are sent to the session URL by PUT.
+    const initial = await requestWithShortRetries('POST', uploadUrl, {
       headers: { ...authorization, 'Content-Type': 'application/json', 'X-Upload-Content-Type': mimeType, 'X-Upload-Content-Length': String(size) },
       body: JSON.stringify(metadata),
       signal,
@@ -347,7 +371,7 @@ export async function uploadToYouTube({
         new Error('前回のアップロードを確認できません。重複投稿を避けるため、YouTube Studio で投稿済みか確認してください。'),
         { code: 'YOUTUBE_UPLOAD_UNCERTAIN', status: response.status },
       );
-    } else if (![0, 429, 500, 502, 503, 504].includes(response.status)) {
+    } else if (!RETRYABLE_STATUSES.has(response.status)) {
       throw uploadError(response);
     }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { uploadToYouTube } from '../youtube.mjs';
+import { DirectUpload } from '../direct-upload.mjs';
 
 const sessionUrl = 'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test-session';
 
@@ -96,4 +97,67 @@ test('a missing upload session reports an uncertain outcome without starting a n
   assert.deepEqual(requests.map(({ method, url }) => [method, url]), [['PUT', sessionUrl]]);
   assert.equal(requests[0].headers['Content-Range'], `bytes */${blob.size}`);
   assert.equal(requests[0].body, null);
+});
+
+test('saved MP4 has its own safe defaults and keeps the exact file', () => {
+  const file = new File(['video'], '準決勝｜A vs B.MP4');
+  const draft = new DirectUpload(file);
+  assert.equal(draft.blob, file);
+  assert.deepEqual(draft.fields, { title: '準決勝｜A vs B', description: '', privacy: 'unlisted', madeForKids: false });
+  const long = new DirectUpload(new File(['video'], '<' + '🏀'.repeat(105) + '>.mp4'));
+  assert.equal(long.fields.title, '🏀'.repeat(100));
+  assert.throws(() => new DirectUpload(new File([], 'empty.mp4')), /MP4/);
+  assert.throws(() => new DirectUpload(new File(['video'], 'source.mov')), /MP4/);
+});
+
+test('direct upload preserves the exact MP4, channel, metadata and playlist through reauthorization', async (t) => {
+  const requests = mockUploadRequests(t, [
+    { status: 200, headers: { Location: sessionUrl } }, { status: 401 },
+    { status: 308, headers: { Range: 'bytes=0-2' } }, { status: 201, body: { id: 'resumed' } },
+  ]);
+  const file = new File(['abcdef'], '試合.mp4');
+  const draft = new DirectUpload(file);
+  const channel = { id: 'one', title: 'First', accessToken: 'old' };
+  const options = {
+    clientId: 'client', channel, request: { ...draft.fields, privacy: 'private' },
+    playlist: { id: 'chosen', title: 'Chosen' },
+  };
+  await assert.rejects(draft.send(options), { status: 401 });
+  assert.equal(draft.pending.url, sessionUrl);
+  assert.equal(new DirectUpload(new File(['other!'], file.name)).pending, null);
+  await assert.rejects(draft.send({ ...options, channel: { ...channel, id: 'two' } }), /同じチャンネル/);
+  await assert.rejects(draft.send({ ...options, clientId: 'different' }), /再認証/);
+  assert.equal(requests.length, 2);
+  const receipt = await draft.send({
+    ...options, channel: { ...channel, accessToken: 'renewed' }, request: draft.fields, playlist: undefined,
+  });
+  assert.equal(receipt.id, 'resumed');
+  assert.equal(receipt.privacy, 'private');
+  assert.deepEqual(receipt.playlist, options.playlist);
+  assert.equal(draft.pending, null);
+  assert.equal(draft.receipts.get('one'), receipt);
+  await assert.rejects(draft.send(options), /開始済み/);
+  assert.deepEqual(requests.map(({ method }) => method), ['POST', 'PUT', 'PUT', 'PUT']);
+  assert.equal(requests[2].headers.Authorization, 'Bearer renewed');
+  assert.equal(requests[2].headers['Content-Range'], 'bytes */6');
+  assert.equal(requests[3].headers['Content-Range'], 'bytes 3-5/6');
+  assert.equal(await requests[3].body.text(), 'def');
+});
+
+test('lost completion response only probes the same session until a receipt is known', async (t) => {
+  const requests = mockUploadRequests(t, [
+    { status: 200, headers: { Location: sessionUrl } }, { status: 201, body: {} },
+    { status: 410 }, { status: 200, body: { id: 'already-uploaded' } },
+  ]);
+  const draft = new DirectUpload(new Blob(['video']), { title: 'Final', description: 'Match' });
+  const options = { clientId: 'client', channel: { id: 'one', title: 'First', accessToken: 'token' }, request: draft.fields };
+  const first = draft.send(options);
+  await assert.rejects(draft.send(options), /開始済み/);
+  await assert.rejects(first, { code: 'YOUTUBE_UPLOAD_UNCERTAIN' });
+  await assert.rejects(draft.send(options), { status: 410 });
+  assert.equal(draft.pending.url, sessionUrl);
+  assert.equal((await draft.send(options)).id, 'already-uploaded');
+  assert.deepEqual(requests.slice(2).map(({ method, url, body }) => [method, url, body]), [
+    ['PUT', sessionUrl, null], ['PUT', sessionUrl, null],
+  ]);
 });

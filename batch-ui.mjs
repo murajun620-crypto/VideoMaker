@@ -157,9 +157,12 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
       ui.download.hidden = !job.saved;
       const downloadMessage = job.saved ? `ダウンロードを開始 · ${job.saved.filename}` : '';
       if (ui.download.textContent !== downloadMessage) ui.download.textContent = downloadMessage;
+      const failure = job.status !== 'failed' ? '' : job.receipt
+        ? '動画は投稿済みです。再生リストへの追加を確認してください。'
+        : job.blob ? 'MP4は書き出し済みです。このタブで再試行すると再書き出しを省けます。' : '';
       const message = active
         ? `${job.stage || statusLabels[job.status]} · ${Math.floor(ui.progress.value * 100)}%`
-        : job.error?.message || job.stage || statusLabels[job.status];
+        : [failure, job.error?.message || job.stage || statusLabels[job.status]].filter(Boolean).join(' ');
       if (message !== ui.status.textContent) ui.status.textContent = message;
       ui.status.dataset.error = String(job.status === 'failed');
       ui.edit.hidden = !queue.canEdit(job);
