@@ -3,7 +3,7 @@ import { Mp4OutputFile } from './mp4-output.mjs';
 import { openExportWorker } from './export-worker.mjs?v=3';
 import { cpuUnitConcurrency, CpuUnitQueue, planCpuExportUnits } from './cpu-export-plan.mjs?v=3';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
-import { cleanupCpuExportStorage, createCpuExportStorage, createCpuFileWriter } from './cpu-export-storage.mjs?v=3';
+import { cleanupCpuExportStorage, createCpuExportStorage, openCpuHelperWriter } from './cpu-export-storage.mjs?v=4';
 import {
   chooseExportFrameRate, DEFAULT_QUALITY_PROFILE, EXPORT_AUDIO_BITRATE, EXPORT_SAMPLE_RATE as SAMPLE_RATE,
   getVideoBitrate, planExportTimeline, usesFixedVideoBitrate, validateExportFrameRate, validateQualityProfile,
@@ -620,16 +620,17 @@ async function consumeCpuUnits(engine, writer, job, queue, logs, notify) {
 }
 
 async function assistCpuExport({ directory, job, counters }) {
-  const writer = createCpuFileWriter(directory);
-  const core = await loadParallelFfmpeg();
+  const writer = await openCpuHelperWriter(directory);
+  let core;
   try {
+    core = await loadParallelFfmpeg();
     const { files, overlay } = job.settings;
     const logs = mountCpuSources(core.engine, files, overlay && new Uint8Array(await overlay.arrayBuffer()));
     const queue = new CpuUnitQueue(job.units, counters);
     await consumeCpuUnits(core.engine, writer, job, queue, logs, () => self.postMessage({ type: 'advance' }));
   } finally {
     writer.close();
-    core.dispose();
+    core?.dispose();
   }
   self.postMessage({ type: 'finished' });
 }

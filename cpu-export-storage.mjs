@@ -3,6 +3,9 @@ import { Mp4OutputFile } from './mp4-output.mjs';
 const PREFIX = 'matchcut-cpu-export-';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COPY_CHUNK = 8 * 1024 * 1024;
+// When a parent and its nested encoders are terminated together, browser
+// file handles can outlive the export's Web Lock by several seconds.
+const RELEASE_DELAYS_MS = [40, 80, 160, 320, 640, 1280, 2000, 2000, 2000, 2000, 2000];
 
 function directoryName(exportId, purpose) {
   if (typeof exportId !== 'string' || !UUID.test(exportId)) throw new TypeError('Invalid export ID.');
@@ -31,9 +34,9 @@ async function removeEntry(directory, name, options) {
       return await directory.removeEntry(name, options);
     } catch (error) {
       if (error?.name === 'NotFoundError') return;
-      // The browser can release a terminated worker's file handle just after its Web Lock.
-      if (attempt >= 5 || !['NoModificationAllowedError', 'InvalidStateError'].includes(error?.name)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 30 * (attempt + 1)));
+      const delay = RELEASE_DELAYS_MS[attempt];
+      if (!delay || !['NoModificationAllowedError', 'InvalidStateError'].includes(error?.name)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 }
@@ -42,7 +45,7 @@ function removeDirectory(root, name) {
   return removeEntry(root, name, { recursive: true });
 }
 
-async function holdLock(name) {
+async function holdLock(name, mode = 'exclusive') {
   const locks = globalThis.navigator?.locks;
   if (!locks) return () => {};
   let acquired;
@@ -51,7 +54,7 @@ async function holdLock(name) {
   const ready = new Promise((resolve, reject) => { acquired = resolve; failed = reject; });
   const finished = new Promise((resolve) => { release = resolve; });
   try {
-    locks.request(name, () => {
+    locks.request(name, { mode }, () => {
       acquired();
       return finished;
     }).catch(failed);
@@ -82,9 +85,21 @@ function createMemoryStorage() {
   };
 }
 
-// The parent owns the directory and its lock. The second encoder borrows
-// only a writer, so it cannot remove files still needed by the join.
-export function createCpuFileWriter(directory) {
+// A nested encoder can outlive its parent on cancellation. Keep a shared
+// lock until this writer has closed, so exclusive cleanup waits for it too.
+export async function openCpuHelperWriter(directory) {
+  const release = await holdLock(directory.name, 'shared');
+  const writer = createCpuFileWriter(directory);
+  return {
+    createFile: writer.createFile,
+    close() {
+      try { writer.close(); }
+      finally { release(); }
+    },
+  };
+}
+
+function createCpuFileWriter(directory) {
   let closeActive;
   let opening = false;
   let disposed = false;
@@ -207,7 +222,7 @@ export async function createCpuExportStorage(exportId, purpose) {
   const root = await storageRoot();
   if (!root) return createMemoryStorage();
   name ??= directoryName(globalThis.crypto.randomUUID(), purpose);
-  const release = await holdLock(name);
+  const release = await holdLock(name, 'shared');
   let directory;
   try {
     directory = await root.getDirectoryHandle(name, { create: true });

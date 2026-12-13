@@ -1,6 +1,6 @@
 import { compareClips, getDroppedSources, getHandleSources, isVideoFile, readCaptureTime } from './clips.mjs?v=4';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo, inspectExportRoute } from './media-export.mjs?v=23';
+import { exportVideo, inspectExportRoute } from './media-export.mjs?v=24';
 import { getVideoBitrate, GPU_BOOST_BITRATE_60, gpuFixedBitrates, usesFixedVideoBitrate } from './export-timeline.mjs?v=7';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=8';
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
