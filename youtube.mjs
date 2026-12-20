@@ -50,7 +50,7 @@ export function loadYouTubeIdentity() {
 }
 
 // Trigger this from a click after loadYouTubeIdentity has finished, while the popup can open.
-export function requestYouTubeAccess(clientId, { signal } = {}) {
+export function requestGoogleAccess(clientId, { scopes, service, signal }) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = clientId?.trim();
@@ -62,16 +62,16 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
 
     let settled = false;
     const abort = () => finish(signal.reason ?? new DOMException('中止しました。', 'AbortError'));
-    const finish = (error, accessToken) => {
+    const finish = (error, response) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener('abort', abort);
       if (error) reject(error);
-      else resolve(accessToken);
+      else resolve(response);
     };
     const timeout = setTimeout(() => finish(new DOMException(
-      'Google の認証画面から応答がありませんでした。白い画面が開いている場合は閉じて再試行するか、YouTube Studio から投稿してください。',
+      'Google の認証画面から応答がありませんでした。白い画面が開いている場合は閉じて再試行してください。',
       'TimeoutError',
     )), AUTHORIZATION_TIMEOUT);
 
@@ -79,7 +79,7 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
     try {
       const client = identity.initTokenClient({
         client_id: id,
-        scope: CHANNEL_SCOPE,
+        scope: scopes.join(' '),
         include_granted_scopes: false,
         callback: (response) => {
           if (settled) return;
@@ -88,18 +88,18 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
             return;
           }
           if (response?.error === 'admin_policy_enforced') {
-            finish(new Error('Google アカウントの管理ポリシーでこの連携が制限されています。管理者に確認するか、YouTube Studio から投稿してください。'));
+            finish(new Error('Google アカウントの管理ポリシーでこの連携が制限されています。管理者に確認してください。'));
             return;
           }
           if (response?.error === 'access_denied') {
-            finish(new Error('Google の認証は許可されませんでした。認証画面でテストユーザーだけが利用できると表示された場合は、「アプリから直接アップロードする設定」の手順でアカウントを登録してください。'));
+            finish(new Error('Google の認証は許可されませんでした。テスト中のアプリでは Google Auth Platform の「対象」でアカウントをテストユーザーに追加してください。'));
             return;
           }
-          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, CHANNEL_SCOPE)) {
-            finish(new Error('この操作に必要な YouTube へのアクセスが許可されませんでした。'));
+          if (!response?.access_token || response.error || !identity.hasGrantedAllScopes(response, ...scopes)) {
+            finish(new Error(`この操作に必要な ${service} へのアクセスが許可されませんでした。`));
             return;
           }
-          finish(null, response.access_token);
+          finish(null, response);
         },
         error_callback: (error) => {
           if (settled) return;
@@ -108,10 +108,10 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
             return;
           }
           if (error?.type === 'popup_failed_to_open') {
-            finish(new Error('Google の認証画面を開けませんでした。ポップアップの設定を確認するか、YouTube Studio から投稿してください。'));
+            finish(new Error('Google の認証画面を開けませんでした。ポップアップの設定を確認してください。'));
             return;
           }
-          finish(new Error('Google の認証を続けられませんでした。画面を閉じて再試行するか、YouTube Studio から投稿してください。'));
+          finish(new Error('Google の認証を続けられませんでした。画面を閉じて再試行してください。'));
         },
       });
       client.requestAccessToken({ prompt: 'select_account' });
@@ -119,6 +119,11 @@ export function requestYouTubeAccess(clientId, { signal } = {}) {
       finish(error);
     }
   });
+}
+
+export async function requestYouTubeAccess(clientId, { signal } = {}) {
+  const { access_token } = await requestGoogleAccess(clientId, { scopes: [CHANNEL_SCOPE], service: 'YouTube', signal });
+  return access_token;
 }
 
 export async function revokeYouTubeAccess(accessToken) {

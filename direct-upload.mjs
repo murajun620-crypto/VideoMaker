@@ -1,4 +1,4 @@
-import { DEFAULT_YOUTUBE_PRIVACY, uploadToYouTube } from './youtube.mjs?v=8';
+import { DEFAULT_YOUTUBE_PRIVACY, uploadToYouTube } from './youtube.mjs?v=9';
 
 // A session belongs to this exact Blob. Never identify a file by name or size on retry.
 export class DirectUpload {

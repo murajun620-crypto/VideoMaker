@@ -8,12 +8,13 @@ import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
 import { setupBatchPanel } from './batch-ui.mjs?v=9';
 import { createYouTubeShareControls } from './youtube-share.mjs';
-import { DirectUpload } from './direct-upload.mjs';
+import { DirectUpload } from './direct-upload.mjs?v=2';
 import { createWakeLock } from './wake-lock.mjs';
+import { setupUploadMail } from './mail-notifications.mjs';
 import {
   addVideoToPlaylist, DEFAULT_YOUTUBE_PRIVACY, getYouTubeChannel, listYouTubePlaylists, loadYouTubeIdentity,
   requestYouTubeAccess, revokeYouTubeAccess, uploadToYouTube, validateYouTubeUpload,
-} from './youtube.mjs?v=8';
+} from './youtube.mjs?v=9';
 
 const byId = (id) => document.getElementById(id);
 const clipList = byId('clip-list');
@@ -80,6 +81,7 @@ let identityReady = false;
 let identityLoading = false;
 let identityError = '';
 let revoking = false;
+let mailNotifications;
 let uploadDraft = null;
 let savedUpload = null;
 let directUploading = false;
@@ -1385,6 +1387,12 @@ function showYoutubeReceipt(channelId) {
     setNotice('upload-message', '');
     setNotice('youtube-playlist-result-message', '');
   }
+  showDirectMailStatus();
+}
+
+function showDirectMailStatus() {
+  const message = queueYoutubeDraft ? '' : mailNotifications?.status(uploadReceipt?.id) ?? '';
+  setNotice('youtube-mail-status', message);
 }
 
 function canDiscardExport() {
@@ -1445,6 +1453,7 @@ function openQueueYoutubeDialog(metadata, onSave, { reconnect = false, edit } = 
   renderYoutubePlaylists(youtubePlaylistsByChannel.get(youtubeChannel.value), metadata.playlistId);
   byId('youtube-config').open = !configuredClient() || (reconnect && metadata.clientId !== youtubeClient.value.trim());
   byId('youtube-result').hidden = true;
+  setNotice('youtube-mail-status', '');
   directShare.setVideo();
   for (const id of ['upload-message', 'youtube-copy-message', 'youtube-playlist-result-message', 'youtube-channel-message', 'youtube-playlist-message']) {
     setNotice(id, '');
@@ -1484,6 +1493,11 @@ function restoreDirectYoutubeDialog() {
 
 byId('youtube-origin').textContent = location.origin;
 try { youtubeClient.value = localStorage.getItem(clientIdKey) || ''; } catch { /* Storage is optional. */ }
+mailNotifications = setupUploadMail({
+  getClientId: () => configuredClient() ? youtubeClient.value.trim() : '',
+  setNotice,
+  onChange: showDirectMailStatus,
+});
 byId('youtube-settings').addEventListener('click', () => openYoutubeDialog(true, uploadDraft ?? result?.upload));
 byId('upload-youtube').addEventListener('click', () => openYoutubeDialog());
 const savedPicker = byId('saved-mp4-picker');
@@ -1554,6 +1568,7 @@ youtubeClient.addEventListener('input', () => {
     if (configuredClient()) localStorage.setItem(clientIdKey, youtubeClient.value.trim());
     else localStorage.removeItem(clientIdKey);
   } catch { /* Storage is optional. */ }
+  mailNotifications.render();
   updateYoutubeControls();
   prepareYoutubeIdentity();
 });
@@ -1809,6 +1824,9 @@ async function uploadQueueVideo({ settings, blob, receipt, session, signal, onPr
         ...uploaded, channelId: settings.channelId, playlistId: settings.playlistId, playlistAdded: false,
       });
       onUploaded?.(completed);
+      mailNotifications.posted({
+        id: completed.id, title: settings.title, channelTitle: settings.channelTitle, privacy: completed.privacy,
+      });
     }
     if (!settings.playlistId) return completed;
     signal?.throwIfAborted();
@@ -1865,6 +1883,9 @@ youtubeForm.addEventListener('submit', async (event) => {
       onProgress: (progress) => showProgress('upload', progress),
     });
     if (uploadDraft !== exported) return;
+    mailNotifications.posted({
+      id: receipt.id, title: request.title, channelTitle: receipt.channelTitle, privacy: receipt.privacy,
+    });
     if (!youtubeChannel.value || youtubeChannel.value === channel.id) showYoutubeReceipt(channel.id);
     byId('upload-progress-row').hidden = true;
     updateYoutubeControls();

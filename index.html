@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.10.0">
+  <meta name="matchcut-version" content="1.11.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=12">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=35"></script>
+  <script type="module" src="./app.mjs?v=36"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,6 +36,7 @@
       </h1>
       <div class="header-actions">
         <button id="youtube-settings" class="button button-quiet" type="button"><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg>YouTube連携</button>
+        <button id="mail-settings" class="button button-quiet" type="button" aria-haspopup="dialog">メール通知</button>
         <button id="upload-saved-mp4" class="button button-secondary" type="button">保存済みMP4を投稿</button>
         <button id="export-button" class="button button-primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>MP4を書き出す</button>
       </div>
@@ -57,6 +58,7 @@
       </div>
       <p id="project-message" class="notice project-notice" role="status" hidden></p>
       <p id="saved-mp4-error" class="notice" role="alert" hidden></p>
+      <p id="mail-summary" class="notice" role="status" hidden></p>
       <p id="update-message" class="notice update-notice" role="status" hidden></p>
     </div>
     <div class="editor-grid">
@@ -304,6 +306,7 @@
         <p id="upload-message" class="notice" role="status" hidden></p>
         <div id="youtube-share"></div>
         <a id="youtube-result" class="button button-secondary" target="_blank" rel="noopener noreferrer" hidden>YouTube Studioでコンテンツを開く</a>
+        <p id="youtube-mail-status" class="notice" role="status" hidden></p>
         <p id="youtube-playlist-result-message" class="notice" role="status" hidden></p>
         <div class="result-actions" id="youtube-follow-up" hidden>
           <button id="retry-youtube-playlist" class="button button-secondary" type="button" hidden>再生リストへの追加を再試行</button>
@@ -312,6 +315,33 @@
       </form>
       <p class="youtube-policy">直接アップロードでは、投稿するMP4と入力内容を YouTube に送信します。</p>
       <div class="result-actions"><button id="revoke-youtube" class="button button-secondary" type="button" hidden>選択中のチャンネルの連携を解除</button><a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer">Googleアカウントで接続を管理</a></div>
+    </div>
+  </dialog>
+  <dialog id="mail-dialog" class="dialog" aria-labelledby="mail-dialog-title">
+    <div class="dialog-content">
+      <header class="dialog-heading">
+        <h2 id="mail-dialog-title">投稿完了メール</h2>
+        <button id="close-mail" class="icon-button" type="button" aria-label="閉じる"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </header>
+      <form id="mail-form" class="youtube-form" novalidate>
+        <p class="notice">アプリからのYouTube投稿が完了するたび、動画のタイトルと共有リンクを送ります。</p>
+        <label class="check-label"><input id="mail-enabled" type="checkbox"><span>投稿完了メールを送る</span></label>
+        <label class="field"><span>通知先メールアドレス</span><input id="mail-recipient" type="email" autocomplete="email" maxlength="254"></label>
+        <p id="mail-sender" class="notice" role="status"></p>
+        <div class="result-actions">
+          <button id="connect-gmail" class="button button-secondary" type="button" disabled>送信元のGmailを連携</button>
+          <button id="mail-save" class="button button-primary" type="submit">通知設定を保存</button>
+        </div>
+        <p id="mail-message" class="notice" role="status" hidden></p>
+        <ul id="mail-history" class="notice" aria-label="メールの送信状況" hidden></ul>
+        <p id="mail-tab-note" class="notice" hidden>メールの送信状況はこのタブに保持します。通知をオフにしたり宛先を変更したりすると、保留中の送信を取り消します。</p>
+        <button id="retry-mail" class="button button-secondary" type="button" hidden>送信に失敗したメールを再試行</button>
+      </form>
+      <details class="youtube-config">
+        <summary>Google Cloudでの初回設定</summary>
+        <p>YouTube連携に使ったプロジェクトで <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noopener noreferrer">Gmail API</a> を有効にします。<a href="https://console.cloud.google.com/auth/scopes" target="_blank" rel="noopener noreferrer">データアクセス</a>に <code>https://www.googleapis.com/auth/gmail.send</code> を追加してください。アプリがテスト中の場合は、送信元のGoogleアカウントをテストユーザーに登録します。</p>
+      </details>
+      <p class="youtube-policy">Gmailの送信権限と、送信元を確認するためのメールアドレスへのアクセスを許可してください。認証の期限が切れた場合は、このタブで連携し直すと保留中のメールを送信します。<a href="./privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a></p>
     </div>
   </dialog>
 </body>
