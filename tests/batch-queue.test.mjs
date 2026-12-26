@@ -26,6 +26,219 @@ function watchAbort(signal) {
 
 const mp4 = () => new Blob(['video'], { type: 'video/mp4' });
 
+test('prepares one next MP4 during an upload and keeps downloads and uploads in order', async () => {
+  const renderingNext = deferred();
+  const finishNextRender = deferred();
+  const nextReady = deferred();
+  const finishFirstUpload = deferred();
+  const operations = [];
+  let activeEncoders = 0;
+  let activeUploads = 0;
+  const queue = new BatchQueue({
+    async renderVideo({ title }, { onProgress }) {
+      assert.equal(++activeEncoders, 1);
+      operations.push(`render ${title.title}`);
+      onProgress(0.25);
+      if (title.title === 'two') {
+        renderingNext.resolve();
+        await finishNextRender.promise;
+      }
+      activeEncoders--;
+      return mp4();
+    },
+    async saveVideo({ title }) {
+      operations.push(`save ${title.title}`);
+      return { filename: `${title.title}.mp4` };
+    },
+    async uploadVideo({ title }, { onProgress, onTransferStarted }) {
+      assert.equal(++activeUploads, 1);
+      operations.push(`upload ${title.title}`);
+      onTransferStarted();
+      onProgress(0.4);
+      if (title.title === 'one') await finishFirstUpload.promise;
+      activeUploads--;
+      return { id: title.title };
+    },
+    onChange(jobs) {
+      if (jobs[1]?.status === 'ready') nextReady.resolve();
+    },
+  });
+  const jobs = ['one', 'two', 'three'].map((name) => queue.add(input(name)));
+
+  const complete = queue.start();
+  await renderingNext.promise;
+  assert.deepEqual(jobs.map(({ status }) => status), ['uploading', 'rendering', 'queued']);
+  assert.deepEqual(jobs.map(({ progress }) => progress), [0.4, 0.25, 0]);
+  finishNextRender.resolve();
+  await nextReady.promise;
+  assert.deepEqual(jobs.map(({ status }) => status), ['uploading', 'ready', 'queued']);
+  assert.equal(jobs[1].saved.filename, 'two.mp4');
+  assert.deepEqual(operations, ['render one', 'save one', 'upload one', 'render two', 'save two']);
+  finishFirstUpload.resolve();
+  await complete;
+  assert.deepEqual(operations, ['render one', 'save one', 'upload one', 'render two', 'save two',
+    'upload two', 'render three', 'save three', 'upload three']);
+  assert.deepEqual(jobs.map(({ status }) => status), ['completed', 'completed', 'completed']);
+});
+
+test('pauses both active stages and reuses the resumed upload session and a finished next MP4', async () => {
+  const nextStarted = deferred();
+  const finishNext = deferred();
+  const nextBlob = mp4();
+  const renders = [];
+  const saves = [];
+  const transfers = [];
+  let firstSignal;
+  const queue = new BatchQueue({
+    async renderVideo({ title }, { signal }) {
+      renders.push(title.title);
+      if (title.title === 'two') {
+        nextStarted.resolve(signal);
+        await finishNext.promise;
+        return nextBlob;
+      }
+      return mp4();
+    },
+    async saveVideo({ title }) { saves.push(title.title); },
+    async uploadVideo({ title }, { signal, session, blob, onSession, onTransferStarted }) {
+      transfers.push(title.title);
+      if (transfers.length === 1) {
+        firstSignal = signal;
+        onSession({ url: 'existing session' });
+        onTransferStarted();
+        await watchAbort(signal);
+      }
+      if (title.title === 'one') assert.equal(session.url, 'existing session');
+      if (title.title === 'two') assert.strictEqual(blob, nextBlob);
+      return { id: title.title };
+    },
+  });
+  const first = queue.add(input('one'));
+  const next = queue.add(input('two'));
+  const complete = queue.start();
+  const nextSignal = await nextStarted.promise;
+  assert.equal(queue.remove(first.id), false);
+  assert.equal(queue.remove(next.id), false);
+  assert.equal(queue.pause(), true);
+  assert.equal(firstSignal.aborted, true);
+  assert.equal(nextSignal.aborted, true);
+  assert.strictEqual(queue.start(), complete);
+  finishNext.resolve();
+  await complete;
+  assert.deepEqual(queue.jobs.map(({ status }) => status), ['paused', 'paused']);
+  assert.strictEqual(next.blob, nextBlob);
+  assert.equal(next.saved, null);
+  assert.equal(first.session.url, 'existing session');
+
+  await queue.start();
+  assert.deepEqual(renders, ['one', 'two']);
+  assert.deepEqual(saves, ['one', 'two']);
+  assert.deepEqual(transfers, ['one', 'one', 'two']);
+});
+
+test('keeps the next saved MP4 when the running upload needs reauthorization', async () => {
+  const nextReady = deferred();
+  const authError = Object.assign(new Error('認証が必要です。'), { code: 'YOUTUBE_AUTH_REQUIRED', status: 401 });
+  const operations = [];
+  let authorized = false;
+  const queue = new BatchQueue({
+    async renderVideo({ title }) { operations.push(`render ${title.title}`); return mp4(); },
+    async saveVideo({ title }) { operations.push(`save ${title.title}`); },
+    async uploadVideo({ title }, { onTransferStarted, onSession, session }) {
+      operations.push(`upload ${title.title}`);
+      if (!authorized) {
+        onSession({ url: 'upload already started' });
+        onTransferStarted();
+        await nextReady.promise;
+        throw authError;
+      }
+      if (title.title === 'one') assert.equal(session.url, 'upload already started');
+      return { id: title.title };
+    },
+    onChange(jobs) {
+      if (jobs[1]?.status === 'ready') nextReady.resolve();
+    },
+  });
+  const first = queue.add(input('one'));
+  const next = queue.add(input('two'));
+  await queue.start();
+  assert.deepEqual(queue.jobs.map(({ status }) => status), ['failed', 'ready']);
+  assert.ok(queue.hasWaiting);
+  assert.strictEqual(first.error, authError);
+  assert.equal(next.saved, true);
+  assert.ok(next.blob instanceof Blob);
+
+  authorized = true;
+  assert.equal(queue.retry(first.id), true);
+  await queue.start();
+  assert.deepEqual(operations, ['render one', 'save one', 'upload one', 'render two', 'save two', 'upload one', 'upload two']);
+  assert.deepEqual(queue.jobs.map(({ status }) => status), ['completed', 'completed']);
+});
+
+test('cancels an unfinished next render when the current upload fails', async () => {
+  const nextStarted = deferred();
+  const nextCancelled = deferred();
+  const failure = new Error('接続が途切れました。');
+  const queue = new BatchQueue({
+    async renderVideo({ title }, { signal }) {
+      if (title.title === 'two') {
+        nextStarted.resolve();
+        try {
+          await watchAbort(signal);
+        } finally {
+          nextCancelled.resolve();
+        }
+      }
+      return mp4();
+    },
+    async uploadVideo(_input, { onTransferStarted }) {
+      onTransferStarted();
+      await nextStarted.promise;
+      throw failure;
+    },
+  });
+  const jobs = ['one', 'two', 'three'].map((name) => queue.add(input(name)));
+  await queue.start();
+  await nextCancelled.promise;
+  assert.deepEqual(jobs.map(({ status }) => status), ['failed', 'paused', 'queued']);
+  assert.strictEqual(jobs[0].error, failure);
+  assert.equal(jobs[1].blob, null);
+  assert.equal(queue.running, false);
+});
+
+test('a next-render failure allows the earlier upload to complete and stops before a later match', async () => {
+  const finishUpload = deferred();
+  const secondFailed = deferred();
+  const operations = [];
+  const failure = new Error('素材を開けませんでした。');
+  const queue = new BatchQueue({
+    async renderVideo({ title }) {
+      operations.push(`render ${title.title}`);
+      if (title.title === 'two') throw failure;
+      return mp4();
+    },
+    async uploadVideo({ title }, { signal, onTransferStarted }) {
+      operations.push(`upload ${title.title}`);
+      onTransferStarted();
+      await finishUpload.promise;
+      assert.equal(signal.aborted, false);
+      return { id: title.title };
+    },
+    onChange(jobs) {
+      if (jobs[1]?.status === 'failed') secondFailed.resolve();
+    },
+  });
+  const jobs = ['one', 'two', 'three'].map((name) => queue.add(input(name)));
+  const complete = queue.start();
+  await secondFailed.promise;
+  assert.deepEqual(jobs.map(({ status }) => status), ['uploading', 'failed', 'queued']);
+  assert.strictEqual(jobs[1].error, failure);
+  finishUpload.resolve();
+  await complete;
+  assert.deepEqual(jobs.map(({ status }) => status), ['completed', 'failed', 'queued']);
+  assert.deepEqual(operations, ['render one', 'upload one', 'render two']);
+});
+
 test('keeps the encoder route on the matching job after saving and upload', async () => {
   const queue = new BatchQueue({
     renderVideo: async ({ title }, { onRouteNote }) => {

@@ -1,9 +1,10 @@
-import { BatchQueue } from './batch-queue.mjs?v=4';
+import { BatchQueue } from './batch-queue.mjs?v=5';
 import { createYouTubeMetadata } from './match-details.mjs?v=4';
 import { createYouTubeShareControls } from './youtube-share.mjs';
 
 const statusLabels = {
   queued: '待機中', rendering: '書き出し中', saving: 'MP4のダウンロードを準備中', uploading: '投稿中',
+  ready: '書き出し済み・投稿待ち',
   paused: '一時停止', failed: '要確認', completed: '投稿完了',
 };
 const privacyLabels = { private: '非公開', unlisted: '限定公開', public: '公開' };
@@ -126,7 +127,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
   function refreshControls() {
     const busy = queue.running || isBusy();
     byId('batch-add').disabled = !canAdd() || queue.running;
-    byId('batch-start').disabled = busy || !queue.jobs.some(job => job.status === 'queued' || job.status === 'paused');
+    byId('batch-start').disabled = busy || !queue.hasWaiting;
     for (const ui of rows.values()) {
       ui.resume.disabled = busy;
       ui.edit.disabled = busy;
@@ -169,7 +170,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
       ui.resume.hidden = job.status !== 'failed';
       ui.resume.textContent = job.error?.code === 'YOUTUBE_AUTH_REQUIRED' ? '再認証して再開'
         : job.error?.code === 'YOUTUBE_UPLOAD_UNCERTAIN' ? '投稿状況を再確認' : '再試行';
-      ui.save.hidden = !job.blob || !['paused', 'failed'].includes(job.status);
+      ui.save.hidden = !job.blob || !['ready', 'paused', 'failed'].includes(job.status);
       ui.remove.disabled = running;
       ui.studio.hidden = !job.receipt && job.status !== 'completed' && job.error?.code !== 'YOUTUBE_UPLOAD_UNCERTAIN';
     }
@@ -183,7 +184,9 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     byId('batch-pause').hidden = !running;
     byId('batch-pause').disabled = queue.pausing;
     byId('batch-tab-note').hidden = count === completed;
-    const summary = `${completed} / ${count} 試合の投稿が完了`;
+    const parallel = jobs.some(({ status }) => status === 'uploading')
+      && jobs.some(({ status }) => status === 'rendering' || status === 'saving');
+    const summary = `${completed} / ${count} 試合の投稿が完了${parallel ? ' · 書き出しと投稿を並行処理中' : ''}`;
     if (byId('batch-count').textContent !== summary) byId('batch-count').textContent = summary;
     refreshControls();
     if (wasRunning !== running) {

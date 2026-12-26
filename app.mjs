@@ -6,7 +6,7 @@ import { createProject, getFilePath, matchProjectClips, parseProject } from './p
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=9';
+import { setupBatchPanel } from './batch-ui.mjs?v=10';
 import { createYouTubeShareControls } from './youtube-share.mjs';
 import { DirectUpload } from './direct-upload.mjs?v=2';
 import { createWakeLock } from './wake-lock.mjs';
@@ -1787,7 +1787,9 @@ function finishQueueYoutubeDraft(draft, settings, edit) {
   if (!draft.edit) draft.onSave(settings);
 }
 
-async function uploadQueueVideo({ settings, blob, receipt, session, signal, onProgress, onUploaded, onSession, onUploadNotStarted }) {
+async function uploadQueueVideo({
+  settings, blob, receipt, session, signal, onProgress, onUploaded, onSession, onUploadNotStarted, onTransferStarted,
+}) {
   try {
     signal?.throwIfAborted();
     if (settings.consented !== true || !settings.channelId) throw queueYoutubeAuthError();
@@ -1816,9 +1818,13 @@ async function uploadQueueVideo({ settings, blob, receipt, session, signal, onPr
   let completed = receipt;
   try {
     if (!completed) {
+      if (session) onTransferStarted?.();
       const uploaded = await uploadToYouTube({
         ...settings, blob, accessToken, signal, onProgress, sessionUrl: session?.url,
-        onSession: (url) => onSession?.(Object.freeze({ url, size: blob.size, uploadKey })),
+        onSession: (url) => {
+          onSession?.(Object.freeze({ url, size: blob.size, uploadKey }));
+          onTransferStarted?.();
+        },
       });
       completed = Object.freeze({
         ...uploaded, channelId: settings.channelId, playlistId: settings.playlistId, playlistAdded: false,
