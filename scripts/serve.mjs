@@ -11,7 +11,7 @@ const types = new Map([
   ['export-timeline.mjs', 'text/javascript'], ['hardware-export.mjs', 'text/javascript'], ['hardware-audio.mjs', 'text/javascript'],
   ['hybrid-audio.mjs', 'text/javascript'],
   ['project.mjs', 'text/javascript'], ['project-sources.mjs', 'text/javascript'], ['update.mjs', 'text/javascript'],
-  ['mp4-output.mjs', 'text/javascript'],
+  ['mp4-output.mjs', 'text/javascript'], ['mp4-match.mjs', 'text/javascript'],
   ['cpu-export-plan.mjs', 'text/javascript'], ['cpu-segment-join.mjs', 'text/javascript'], ['cpu-export-storage.mjs', 'text/javascript'],
   ['batch-ui.mjs', 'text/javascript'], ['batch-queue.mjs', 'text/javascript'], ['grouping.mjs', 'text/javascript'],
   ['export-worker.mjs', 'text/javascript'], ['encoder-frame.html', 'text/html'],

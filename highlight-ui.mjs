@@ -1,4 +1,5 @@
 import { createHighlightPrompt, highlightTitle, jerseyNumber, mp4Folder, mp4Path, unquotePath } from './highlight-prompt.mjs';
+import { legacyMp4Match, matchFields, readMp4Match } from './mp4-match.mjs';
 
 function destination(name, id) {
   return name && id ? `${name}（${id}）` : name || id || '';
@@ -14,6 +15,8 @@ export function setupHighlightDialog() {
   const preview = byId('prompt');
   const review = byId('review');
   const message = byId('message');
+  const matchNote = byId('match-note');
+  const copy = byId('copy');
   const fields = form.elements;
   const drafts = new WeakMap();
   let folder = /^Win/i.test(navigator.platform) ? '%USERPROFILE%\\Downloads' : '~/Downloads';
@@ -21,13 +24,26 @@ export function setupHighlightDialog() {
   let source;
   let defaults;
   let picked;
+  let reading;
 
   function notice(text, error = false) {
     message.textContent = text;
     message.dataset.error = String(error);
   }
 
+  function showMatchNote(text = '') {
+    matchNote.textContent = text;
+    matchNote.hidden = !text;
+  }
+
+  function setReading(request = null) {
+    reading = request;
+    copy.disabled = Boolean(request);
+    for (const key of ['path', ...matchFields]) fields.namedItem(key).disabled = Boolean(request);
+  }
+
   function refresh() {
+    if (reading) return;
     const values = Object.fromEntries(new FormData(form));
     const { player, matchup, detail } = highlightTitle(values);
     byId('player').textContent = player;
@@ -50,9 +66,10 @@ export function setupHighlightDialog() {
       if (draft.privacy === defaults.privacy) delete draft.privacy;
       drafts.set(source.key, draft);
     }
-    const size = source.size ?? (picked?.path === unquotePath(values.path) ? picked.size : undefined);
+    const sameFile = picked?.filename === unquotePath(values.path).split(/[\\/]/).at(-1);
+    const size = source.size ?? (sameFile ? picked.size : undefined);
     try {
-      preview.value = createHighlightPrompt(values, { size, titleDuration: source.titleDuration });
+      preview.value = createHighlightPrompt(values, { size, titleDuration: picked?.titleDuration ?? source.titleDuration });
     } catch (error) {
       if (!error.field) throw error;
       preview.value = '';
@@ -64,6 +81,7 @@ export function setupHighlightDialog() {
   document.getElementById('close-highlight').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
+    setReading();
     source = null;
     defaults = null;
     picked = null;
@@ -72,10 +90,12 @@ export function setupHighlightDialog() {
     form.reset();
   });
   byId('select').addEventListener('click', () => picker.click());
-  picker.addEventListener('change', () => {
+  picker.addEventListener('change', async () => {
     const file = picker.files[0];
     picker.value = '';
-    if (!file) return;
+    if (!file || !dialog.open) return;
+    setReading();
+    refresh();
     if (!file.size || !/\.mp4$/i.test(file.name)) {
       notice('空でないMP4ファイルを選んでください。', true);
       return;
@@ -84,8 +104,43 @@ export function setupHighlightDialog() {
       notice('この試合の書き出しサイズと異なります。保存が完了したMP4を確認してください。', true);
       return;
     }
+    // A second selection or closing the dialog cancels the first result.
+    const request = {};
+    setReading(request);
+    preview.value = '';
+    notice('MP4から試合情報を読み込んでいます…');
+    let info;
+    try {
+      info = await readMp4Match(file);
+    } catch {
+      if (reading !== request) return;
+      setReading();
+      refresh();
+      notice('MP4を読み込めませんでした。保存が完了してから選び直してください。', true);
+      return;
+    }
+    if (reading !== request || !dialog.open) return;
+    setReading();
+    if (source.key && info && matchFields.some(key => info.match[key] !== source.match[key])) {
+      refresh();
+      notice('書き出した試合と情報が異なります。別の試合は画面上部の「ハイライト」から選んでください。', true);
+      return;
+    }
+    if (!source.key) {
+      const { match, from } = info ? { match: info.match, from: 'mp4' } : legacyMp4Match(file.name, source.match);
+      if (picked && (picked.filename !== file.name || picked.size !== file.size)) {
+        for (const key of ['color', 'awayColor', 'periods', 'reference']) fields.namedItem(key).value = '';
+      }
+      for (const key of matchFields) fields.namedItem(key).value = match[key];
+      showMatchNote({
+        mp4: 'MP4から書き出し時の試合情報を読み込みました。',
+        filename: 'ファイル名から試合情報を推定しました。試合日などを確認してください。',
+        editor: 'MP4に試合情報がないため、編集中の内容を仮入力しました。試合が合っているか確認してください。',
+        none: 'MP4に試合情報がありません。自チームや対戦相手を入力してください。',
+      }[from]);
+    }
     path.value = mp4Path(mp4Folder(path.value) || folder, file.name);
-    picked = { path: path.value, size: file.size };
+    picked = { filename: file.name, size: file.size, titleDuration: info?.titleDuration };
     refresh();
     notice('ファイル名を反映しました。保存先のフォルダも確認してください。');
   });
@@ -95,6 +150,7 @@ export function setupHighlightDialog() {
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (reading) return;
     path.value = unquotePath(path.value);
     const error = refresh();
     if (error) {
@@ -120,6 +176,8 @@ export function setupHighlightDialog() {
   });
 
   return function openHighlight(options = {}) {
+    setReading();
+    showMatchNote();
     source = options;
     picked = null;
     const { key, filename = '', match = {}, youtube = {}, downloadUrl } = options;

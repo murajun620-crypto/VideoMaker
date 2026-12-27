@@ -1,13 +1,13 @@
 import { compareClips, getDroppedSources, getHandleSources, isVideoFile, readCaptureTime } from './clips.mjs?v=4';
 import { createYouTubeMetadata, getTitleLines, getTitleOpacity } from './match-details.mjs?v=4';
-import { exportVideo, inspectExportRoute } from './media-export.mjs?v=24';
+import { exportVideo, inspectExportRoute } from './media-export.mjs?v=25';
 import { getVideoBitrate, GPU_BOOST_BITRATE_60, gpuFixedBitrates, usesFixedVideoBitrate } from './export-timeline.mjs?v=7';
 import { createProject, getFilePath, matchProjectClips, parseProject } from './project.mjs?v=8';
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
 import { setupBatchPanel } from './batch-ui.mjs?v=11';
-import { setupHighlightDialog } from './highlight-ui.mjs';
+import { setupHighlightDialog } from './highlight-ui.mjs?v=2';
 import { createYouTubeShareControls } from './youtube-share.mjs';
 import { DirectUpload } from './direct-upload.mjs?v=2';
 import { createWakeLock } from './wake-lock.mjs';
@@ -1017,7 +1017,7 @@ const openHighlight = setupHighlightDialog();
 byId('highlight-saved').addEventListener('click', () => {
   const channel = youtubeChannels.get(preferredYoutubeChannel());
   openHighlight({
-    match: { team: teamSettings.selected },
+    match: getTitle(), titleDuration: Number(titleDuration.value),
     youtube: { channelTitle: channel?.title, channelId: channel?.id },
   });
 });

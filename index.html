@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.13.0">
+  <meta name="matchcut-version" content="1.14.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=13">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=38"></script>
+  <script type="module" src="./app.mjs?v=39"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -220,7 +220,8 @@
           <input id="highlight-picker" type="file" accept=".mp4,video/mp4" hidden>
           <button id="highlight-select" class="button button-secondary" type="button">MP4を選ぶ</button>
         </div>
-        <p id="highlight-path-note" class="notice"><a id="highlight-save" download hidden>このMP4を保存</a>保存先は推定です。フォルダやファイル名が違う場合は、実際のパスを貼り付けてください。</p>
+        <p id="highlight-path-note" class="notice"><a id="highlight-save" download hidden>このMP4を保存</a>「MP4を選ぶ」で試合情報を読み込みます。保存先が違う場合は実際のパスを貼り付けてください。</p>
+        <p id="highlight-match-note" class="notice" role="status" hidden></p>
         <div class="highlight-grid">
           <label class="field"><span>Yutaroの背番号</span><input id="highlight-number" name="number" inputmode="numeric" placeholder="例）24" maxlength="10" aria-required="true"></label>
           <label class="field"><span>ピリオド数</span><input id="highlight-periods" name="periods" inputmode="numeric" placeholder="映像から判定" maxlength="2"></label>

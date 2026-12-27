@@ -1,5 +1,6 @@
 import { getTitleLines, getTitleTiming } from './match-details.mjs?v=3';
 import { Mp4OutputFile } from './mp4-output.mjs';
+import { appendMp4Match } from './mp4-match.mjs';
 import { openExportWorker } from './export-worker.mjs?v=3';
 import { cpuUnitConcurrency, CpuUnitQueue, planCpuExportUnits } from './cpu-export-plan.mjs?v=3';
 import { CPU_SEGMENT_TIMESCALE, makeCpuJoinCommand } from './cpu-segment-join.mjs';
@@ -170,7 +171,7 @@ export async function exportVideo(options) {
   }, options);
   if (videoInfo) options.onVideoInfo?.(videoInfo);
   onProgress({ progress: 1, stage: '書き出し完了' });
-  return blob;
+  return appendMp4Match(blob, options);
 }
 
 export async function inspectExportRoute(options) {
