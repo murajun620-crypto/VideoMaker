@@ -6,7 +6,8 @@ import { createProject, getFilePath, matchProjectClips, parseProject } from './p
 import { rememberProjectSources, resolveProjectSources } from './project-sources.mjs';
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
-import { setupBatchPanel } from './batch-ui.mjs?v=10';
+import { setupBatchPanel } from './batch-ui.mjs?v=11';
+import { setupHighlightDialog } from './highlight-ui.mjs';
 import { createYouTubeShareControls } from './youtube-share.mjs';
 import { DirectUpload } from './direct-upload.mjs?v=2';
 import { createWakeLock } from './wake-lock.mjs';
@@ -903,7 +904,7 @@ function revealPanel(id) {
 }
 
 function setResultButtons(visible) {
-  for (const id of ['download-mp4', 'play-result', 'upload-youtube']) byId(id).hidden = !visible;
+  for (const id of ['download-mp4', 'play-result', 'upload-youtube', 'highlight-result']) byId(id).hidden = !visible;
 }
 
 function showExportRoute(note = '') {
@@ -989,7 +990,10 @@ exportButton.addEventListener('click', async () => {
     const youtubeMetadata = createYouTubeMetadata(title);
     const filename = `${fileStem(youtubeMetadata.title, '試合動画')}.mp4`;
     const summary = [filename, formatSize(blob.size), formatVideoRate(videoInfo, output.resolution)].filter(Boolean).join(' · ');
-    result = { blob, url: URL.createObjectURL(blob), filename, upload: new DirectUpload(blob, youtubeMetadata), summary };
+    result = {
+      blob, url: URL.createObjectURL(blob), filename, upload: new DirectUpload(blob, youtubeMetadata), summary,
+      match: title, titleDuration: output.titleDuration,
+    };
     for (const link of [byId('download-mp4'), byId('studio-download')]) {
       link.href = result.url;
       link.download = result.filename;
@@ -1009,6 +1013,28 @@ exportButton.addEventListener('click', async () => {
 });
 
 byId('cancel-export').addEventListener('click', () => exportController?.abort());
+const openHighlight = setupHighlightDialog();
+byId('highlight-saved').addEventListener('click', () => {
+  const channel = youtubeChannels.get(preferredYoutubeChannel());
+  openHighlight({
+    match: { team: teamSettings.selected },
+    youtube: { channelTitle: channel?.title, channelId: channel?.id },
+  });
+});
+byId('highlight-result').addEventListener('click', () => {
+  if (!result) return;
+  const { upload, match, filename, titleDuration, url, blob } = result;
+  const channelId = upload.channelId || preferredYoutubeChannel();
+  const receipt = upload.receipts.get(channelId);
+  const playlist = receipt?.playlist ?? youtubePlaylistsByChannel.get(channelId)?.playlists.find(({ id }) => id === upload.playlistId);
+  openHighlight({
+    key: result, filename, size: blob.size, match, titleDuration, downloadUrl: url,
+    youtube: {
+      channelId, channelTitle: receipt?.channelTitle ?? youtubeChannels.get(channelId)?.title,
+      playlistId: playlist?.id, playlistTitle: playlist?.title, privacy: receipt?.privacy ?? upload.fields.privacy,
+    },
+  });
+});
 batchPanel = setupBatchPanel({
   canAdd: () => !exportButton.disabled,
   isBusy: editorBusy,
@@ -1018,6 +1044,7 @@ batchPanel = setupBatchPanel({
     output: getOutputSettings(),
   }),
   configureYoutube: openQueueYoutubeDialog,
+  openHighlight,
   editJob: (input, onSave) => openQueueYoutubeDialog(input.youtube,
     (youtube, changes) => onSave({ ...changes, youtube }), { edit: input }),
   renderVideo: ({ clips, title, output }, { signal, onProgress, onRouteNote }) =>

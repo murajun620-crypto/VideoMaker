@@ -25,10 +25,10 @@ function downloadMp4(blob, title) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
-  return { filename };
+  return { filename, size: blob.size };
 }
 
-export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, editJob, renderVideo, uploadVideo, onBusyChange }) {
+export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, editJob, renderVideo, uploadVideo, onBusyChange, openHighlight }) {
   const byId = (id) => document.getElementById(id);
   const list = byId('batch-list');
   const rows = new Map();
@@ -88,6 +88,15 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     const save = button('MP4を保存', () => {
       if (job.blob) downloadMp4(job.blob, job.input.youtube.title);
     });
+    const highlight = button('ハイライト', () => {
+      if (!job.saved) return;
+      const { title, output, youtube } = job.input;
+      openHighlight({
+        key: job.saved, filename: job.saved.filename, size: job.saved.size, match: title,
+        titleDuration: output.titleDuration, youtube,
+      });
+    });
+    highlight.setAttribute('aria-haspopup', 'dialog');
     const edit = button('設定を編集', () => {
       if (isBusy() || !queue.canEdit(job)) return;
       const input = job.input;
@@ -99,10 +108,10 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     studio.textContent = 'Studioでコンテンツを開く';
     studio.target = '_blank';
     studio.rel = 'noopener noreferrer';
-    actions.append(edit, resume, save, studio, remove);
+    actions.append(edit, resume, save, highlight, studio, remove);
     row.append(info, actions);
     list.append(row);
-    return { row, title, detail, status, route, progress, download, share, edit, resume, save, remove, studio };
+    return { row, title, detail, status, route, progress, download, share, edit, resume, save, highlight, remove, studio };
   }
 
   function refreshInput(ui, input) {
@@ -120,6 +129,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
     ].filter(Boolean).join(' · ');
     ui.progress.setAttribute('aria-label', `${youtube.title} の進捗`);
     ui.edit.setAttribute('aria-label', `${youtube.title} の設定を編集`);
+    ui.highlight.setAttribute('aria-label', `${youtube.title} のハイライト`);
     ui.remove.setAttribute('aria-label', `${youtube.title} をキューから外す`);
     ui.studio.href = `https://studio.youtube.com/channel/${encodeURIComponent(youtube.channelId)}/videos`;
   }
@@ -156,6 +166,7 @@ export function setupBatchPanel({ canAdd, isBusy, getDraft, configureYoutube, ed
       ui.progress.hidden = !active;
       ui.progress.value = job.progress || 0;
       ui.download.hidden = !job.saved;
+      ui.highlight.hidden = !job.saved;
       const downloadMessage = job.saved ? `ダウンロードを開始 · ${job.saved.filename}` : '';
       if (ui.download.textContent !== downloadMessage) ui.download.textContent = downloadMessage;
       const failure = job.status !== 'failed' ? '' : job.receipt

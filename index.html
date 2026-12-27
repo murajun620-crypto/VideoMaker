@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.12.0">
+  <meta name="matchcut-version" content="1.13.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css?v=12">
+  <link rel="stylesheet" href="./styles.css?v=13">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=37"></script>
+  <script type="module" src="./app.mjs?v=38"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -23,6 +23,7 @@
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
     <symbol id="i-type" viewBox="0 0 24 24"><path d="M4 7V5h16v2M12 5v14m-3 0h6"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 12 7-12 7z"/></symbol>
+    <symbol id="i-highlight" viewBox="0 0 24 24"><path d="m12 3 2.7 5.7L21 9.6l-4.5 4.5 1 6.3L12 17.5l-5.5 2.9 1-6.3L3 9.6l6.3-.9z"/></symbol>
     <symbol id="i-youtube" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="m10 9 5 3-5 3z"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
@@ -37,6 +38,7 @@
       <div class="header-actions">
         <button id="youtube-settings" class="button button-quiet" type="button"><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg>YouTube連携</button>
         <button id="mail-settings" class="button button-quiet" type="button" aria-haspopup="dialog">メール通知</button>
+        <button id="highlight-saved" class="button button-secondary" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-highlight"/></svg>ハイライト</button>
         <button id="upload-saved-mp4" class="button button-secondary" type="button">保存済みMP4を投稿</button>
         <button id="export-button" class="button button-primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>MP4を書き出す</button>
       </div>
@@ -190,12 +192,72 @@
           <a id="download-mp4" class="button button-primary" download hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>MP4を保存</a>
           <button id="play-result" class="button button-secondary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>書き出し動画を再生</button>
           <button id="upload-youtube" class="button button-secondary" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-youtube"/></svg>YouTubeにアップロード</button>
+          <button id="highlight-result" class="button button-secondary" type="button" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-highlight"/></svg>ハイライト</button>
         </div>
       </div>
     </section>
 
     <footer class="workspace-footer"><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>素材の読み込み・編集・MP4書き出しは、このブラウザ内で行います。</span><a href="./privacy.html" target="_blank" rel="noopener">プライバシーポリシー</a></footer>
   </main>
+
+  <dialog id="highlight-dialog" class="dialog" aria-labelledby="highlight-heading">
+    <form id="highlight-form" method="dialog" autocomplete="off">
+      <div class="dialog-content">
+        <header class="dialog-heading">
+          <h2 id="highlight-heading"><svg class="icon" aria-hidden="true"><use href="#i-highlight"/></svg>ハイライトをCodexに依頼</h2>
+          <button id="close-highlight" class="icon-button" type="button" aria-label="閉じる"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        </header>
+        <div class="highlight-preview" role="group" aria-label="冒頭テロップの見本">
+          <div>
+            <span id="highlight-matchup"></span>
+            <strong id="highlight-player">Yutaro</strong>
+            <span id="highlight-detail"></span>
+          </div>
+          <span>冒頭テロップ</span>
+        </div>
+        <div class="youtube-metadata-field">
+          <label class="field"><span>保存したMP4のパス</span><input id="highlight-path" name="path" type="text" aria-describedby="highlight-path-note" spellcheck="false" placeholder="MP4のフルパスを貼り付け"></label>
+          <input id="highlight-picker" type="file" accept=".mp4,video/mp4" hidden>
+          <button id="highlight-select" class="button button-secondary" type="button">MP4を選ぶ</button>
+        </div>
+        <p id="highlight-path-note" class="notice"><a id="highlight-save" download hidden>このMP4を保存</a>保存先は推定です。フォルダやファイル名が違う場合は、実際のパスを貼り付けてください。</p>
+        <div class="highlight-grid">
+          <label class="field"><span>Yutaroの背番号</span><input id="highlight-number" name="number" inputmode="numeric" placeholder="例）24" maxlength="10" aria-required="true"></label>
+          <label class="field"><span>ピリオド数</span><input id="highlight-periods" name="periods" inputmode="numeric" placeholder="映像から判定" maxlength="2"></label>
+          <label class="field"><span>自チーム</span><input id="highlight-team" name="team" maxlength="60" placeholder="名前か色を入力"></label>
+          <label class="field"><span>自チームの色</span><input id="highlight-color" name="color" maxlength="40" placeholder="例）白"></label>
+          <label class="field"><span>対戦相手</span><input id="highlight-opponent" name="opponent" maxlength="80" placeholder="映像から確認"></label>
+          <label class="field"><span>相手の色</span><input id="highlight-away-color" name="awayColor" maxlength="40" placeholder="例）紺"></label>
+        </div>
+        <details class="highlight-section">
+          <summary>大会・試合日・参考資料</summary>
+          <div class="highlight-grid">
+            <label class="field"><span>大会名</span><input name="title" maxlength="80"></label>
+            <label class="field"><span>ラウンド</span><input name="round" maxlength="40"></label>
+            <label class="field"><span>参考資料のパス（任意）</span><input name="reference" placeholder="名簿、スコアシートなど" spellcheck="false"></label>
+            <label class="field"><span>試合日</span><input name="date" type="date"></label>
+          </div>
+        </details>
+        <details class="highlight-section">
+          <summary>YouTube投稿 <span id="highlight-destination"></span></summary>
+          <div class="highlight-grid">
+            <label class="field"><span>投稿チャンネル</span><input id="highlight-channel" name="channel" placeholder="チャンネル名、@ハンドル、ID"></label>
+            <label class="field"><span>公開設定</span><select id="highlight-privacy" name="privacy"><option value="unlisted">限定公開</option><option value="private">非公開</option></select></label>
+            <label class="field"><span>再生リスト（任意）</span><input id="highlight-playlist" name="playlist" placeholder="追加しない"></label>
+            <p class="notice">子ども向けではない</p>
+          </div>
+        </details>
+        <details id="highlight-review" class="highlight-section">
+          <summary>プロンプトを確認</summary>
+          <textarea id="highlight-prompt" rows="12" aria-label="Codex用プロンプト" readonly spellcheck="false"></textarea>
+        </details>
+      </div>
+      <footer class="highlight-actions">
+        <p class="notice" id="highlight-message" role="status"></p>
+        <button id="highlight-copy" class="button button-primary" type="submit">Codex用プロンプトをコピー</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="team-dialog" class="dialog" aria-labelledby="team-dialog-title">
     <div class="dialog-content">

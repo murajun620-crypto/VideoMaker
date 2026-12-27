@@ -7,6 +7,7 @@ const types = new Map([
   ['match-details.mjs', 'text/javascript'], ['media-export.mjs', 'text/javascript'], ['youtube.mjs', 'text/javascript'],
   ['youtube-share.mjs', 'text/javascript'], ['direct-upload.mjs', 'text/javascript'], ['wake-lock.mjs', 'text/javascript'],
   ['gmail.mjs', 'text/javascript'], ['mail-notifications.mjs', 'text/javascript'],
+  ['highlight-ui.mjs', 'text/javascript'], ['highlight-prompt.mjs', 'text/javascript'],
   ['export-timeline.mjs', 'text/javascript'], ['hardware-export.mjs', 'text/javascript'], ['hardware-audio.mjs', 'text/javascript'],
   ['hybrid-audio.mjs', 'text/javascript'],
   ['project.mjs', 'text/javascript'], ['project-sources.mjs', 'text/javascript'], ['update.mjs', 'text/javascript'],
