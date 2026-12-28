@@ -7,7 +7,8 @@ import { rememberProjectSources, resolveProjectSources } from './project-sources
 import { setupUpdateCheck } from './update.mjs';
 import { DEFAULT_GROUP_GAP_MINUTES, groupClips, isGroupGapMinutes } from './grouping.mjs';
 import { setupBatchPanel } from './batch-ui.mjs?v=11';
-import { setupHighlightDialog } from './highlight-ui.mjs?v=2';
+import { setupHighlightDialog } from './highlight-ui.mjs?v=3';
+import { createHighlightDestinations } from './highlight-destinations.mjs';
 import { createYouTubeShareControls } from './youtube-share.mjs';
 import { DirectUpload } from './direct-upload.mjs?v=2';
 import { createWakeLock } from './wake-lock.mjs';
@@ -1013,20 +1014,25 @@ exportButton.addEventListener('click', async () => {
 });
 
 byId('cancel-export').addEventListener('click', () => exportController?.abort());
-const openHighlight = setupHighlightDialog();
+const highlightDestinations = createHighlightDestinations();
+const openHighlight = setupHighlightDialog({
+  getDestination: file => highlightDestinations.lookup(file),
+  getDefaultDestination() {
+    const last = highlightDestinations.latest();
+    if (last) return last;
+    const channel = youtubeChannels.get(preferredYoutubeChannel());
+    return { channelTitle: channel?.title, channelId: channel?.id };
+  },
+});
 byId('highlight-saved').addEventListener('click', () => {
-  const channel = youtubeChannels.get(preferredYoutubeChannel());
-  openHighlight({
-    match: getTitle(), titleDuration: Number(titleDuration.value),
-    youtube: { channelTitle: channel?.title, channelId: channel?.id },
-  });
+  openHighlight({ match: getTitle(), titleDuration: Number(titleDuration.value) });
 });
 byId('highlight-result').addEventListener('click', () => {
   if (!result) return;
   const { upload, match, filename, titleDuration, url, blob } = result;
-  const channelId = upload.channelId || preferredYoutubeChannel();
-  const receipt = upload.receipts.get(channelId);
-  const playlist = receipt?.playlist ?? youtubePlaylistsByChannel.get(channelId)?.playlists.find(({ id }) => id === upload.playlistId);
+  const channelId = upload.pending?.channelId || upload.channelId;
+  const receipt = upload.receipts.get(channelId) ?? upload.pending;
+  const playlist = receipt ? receipt.playlist : youtubePlaylistsByChannel.get(channelId)?.playlists.find(({ id }) => id === upload.playlistId);
   openHighlight({
     key: result, filename, size: blob.size, match, titleDuration, downloadUrl: url,
     youtube: {
@@ -1047,13 +1053,18 @@ batchPanel = setupBatchPanel({
   openHighlight,
   editJob: (input, onSave) => openQueueYoutubeDialog(input.youtube,
     (youtube, changes) => onSave({ ...changes, youtube }), { edit: input }),
-  renderVideo: ({ clips, title, output }, { signal, onProgress, onRouteNote }) =>
-    exportVideo({
+  renderVideo: async ({ clips, title, output, youtube }, { signal, onProgress, onRouteNote }) => {
+    const blob = await exportVideo({
       clips, ...title, ...output, signal, onProgress, onRouteNote,
       onVideoInfo: (info) => {
         onRouteNote([formatEncoderRoute(info), formatVideoRate(info, output.resolution)].filter(Boolean).join(' · '));
       },
-    }),
+    });
+    if (youtubeConsent.checked && youtube.clientId === youtubeClient.value.trim()) {
+      await highlightDestinations.remember(youtube, { file: blob, latest: false });
+    }
+    return blob;
+  },
   uploadVideo: ({ youtube }, context) => uploadQueueVideo({ ...context, settings: youtube }),
   onBusyChange: updateEditorControls,
 });
@@ -1241,6 +1252,7 @@ function queueYoutubeAccessToken(settings) {
 
 function clearYoutubeCredentials() {
   uploadController?.abort();
+  highlightDestinations.clear();
   youtubeChannels.clear();
   youtubePlaylistsByChannel.clear();
   preferredYoutubeChannelId = '';
@@ -1308,6 +1320,7 @@ function endYoutubeOperation(operation) {
 
 function updateYoutubeControls() {
   const busy = Boolean(uploadController || revoking);
+  byId('forget-highlight-destinations').disabled = busy || !highlightDestinations.hasHistory;
   const configured = configuredClient();
   const hasResult = Boolean(uploadDraft);
   const queued = Boolean(queueYoutubeDraft);
@@ -1526,6 +1539,11 @@ mailNotifications = setupUploadMail({
   onChange: showDirectMailStatus,
 });
 byId('youtube-settings').addEventListener('click', () => openYoutubeDialog(true, uploadDraft ?? result?.upload));
+byId('forget-highlight-destinations').addEventListener('click', () => {
+  highlightDestinations.clear();
+  updateYoutubeControls();
+  setNotice('youtube-settings-message', 'このブラウザのハイライト用の投稿先履歴を消去しました。');
+});
 byId('upload-youtube').addEventListener('click', () => openYoutubeDialog());
 const savedPicker = byId('saved-mp4-picker');
 byId('upload-saved-mp4').addEventListener('click', () => {
@@ -1605,6 +1623,19 @@ youtubeConsent.addEventListener('change', () => {
   prepareYoutubeIdentity();
 });
 
+function rememberDirectDestination() {
+  const channel = activeYoutubeChannel();
+  if (queueYoutubeDraft || !uploadDraft || !channel || !youtubeConsent.checked) return;
+  const saved = uploadDraft.receipts.get(channel.id) ?? uploadDraft.pending;
+  const playlist = saved ? saved.playlist : playlistAccess?.channelId === channel.id
+    ? playlistAccess.playlists.find(item => item.id === youtubePlaylist.value) : null;
+  if (youtubePlaylist.value && !playlist) return;
+  void highlightDestinations.remember({
+    channelId: channel.id, channelTitle: channel.title, playlistId: playlist?.id, playlistTitle: playlist?.title,
+    privacy: saved?.privacy ?? saved?.request?.privacy ?? byId('youtube-privacy').value,
+  }, { file: uploadDraft.blob });
+}
+
 youtubeChannel.addEventListener('change', () => {
   uploadController?.abort();
   clearYoutubePlaylists();
@@ -1615,12 +1646,17 @@ youtubeChannel.addEventListener('change', () => {
   if (channel) {
     preferredYoutubeChannelId = channel.id;
     if (!queueYoutubeDraft) showYoutubeReceipt(channel.id);
+    rememberDirectDestination();
   }
   setNotice('youtube-channel-message', channel ? `投稿先は ${channelLabel(channel)} です。` : '');
   updateYoutubeControls();
   void discoverYoutubePlaylists(channel);
 });
-youtubePlaylist.addEventListener('change', updateYoutubeControls);
+youtubePlaylist.addEventListener('change', () => {
+  rememberDirectDestination();
+  updateYoutubeControls();
+});
+byId('youtube-privacy').addEventListener('change', rememberDirectDestination);
 
 byId('connect-youtube-channel').addEventListener('click', async () => {
   if (!youtubeOperationAvailable()) return;
@@ -1648,6 +1684,7 @@ byId('connect-youtube-channel').addEventListener('click', async () => {
     renderYoutubeChannels(channel.id);
     renderYoutubePlaylists(youtubePlaylistsByChannel.get(channel.id), queueYoutubeDraft?.metadata.playlistId);
     if (!queueYoutubeDraft) showYoutubeReceipt(channel.id);
+    rememberDirectDestination();
     setNotice('youtube-channel-message', `投稿先は ${channelLabel(channel)} です。`);
   } catch (error) {
     if (editingQueue) {
@@ -1809,6 +1846,9 @@ function finishQueueYoutubeDraft(draft, settings, edit) {
     setNotice('upload-message', 'この試合の処理状況が変わりました。キューで確認してください。', true);
     return;
   }
+  if (!draft.reconnect && youtubeConsent.checked && settings.clientId === youtubeClient.value.trim()) {
+    void highlightDestinations.remember(settings);
+  }
   restoreDirectYoutubeDialog();
   youtubeDialog.close();
   if (!draft.edit) draft.onSave(settings);
@@ -1908,6 +1948,7 @@ youtubeForm.addEventListener('submit', async (event) => {
   try {
     await verifyYoutubeDestination(channel, playlist?.id, operation);
     requireCurrentYoutubeOperation(operation);
+    rememberDirectDestination();
     uploading = true;
     byId('upload-progress-row').hidden = false;
     setNotice('upload-message', pending ? '受信状況を確認して投稿を再開しています…' : 'YouTubeにアップロード中…');
@@ -1957,6 +1998,7 @@ byId('revoke-youtube').addEventListener('click', async () => {
   if (!channel || uploadController || revoking) return;
   const { accessToken } = channel;
   revoking = true;
+  highlightDestinations.clear(channel.id);
   youtubeChannels.delete(channel.id);
   youtubePlaylistsByChannel.delete(channel.id);
   if (preferredYoutubeChannelId === channel.id) preferredYoutubeChannelId = '';

@@ -6,12 +6,12 @@
   <meta name="description" content="iPhoneで撮った試合動画を撮影順につなぎ、冒頭テロップを入れてMP4に書き出す動画編集ツール。">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#f5f6fa">
-  <meta name="matchcut-version" content="1.14.0">
+  <meta name="matchcut-version" content="1.15.0">
   <title>MatchCut — 試合動画メーカー</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css?v=13">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300&amp;display=swap">
-  <script type="module" src="./app.mjs?v=39"></script>
+  <script type="module" src="./app.mjs?v=40"></script>
 </head>
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -305,6 +305,8 @@
       <details id="youtube-config" class="youtube-config">
         <summary>アプリから直接アップロードする設定</summary>
         <label class="field"><span>Google OAuth クライアントID</span><input id="youtube-client" type="text" inputmode="url" placeholder="…apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
+        <p>ハイライト用に、選んだチャンネルと再生リストをこのブラウザで最長30日間記憶します。</p>
+        <button type="button" class="button button-secondary" id="forget-highlight-destinations">ハイライト用の投稿先履歴を消去</button>
         <p>Google CloudでYouTube Data API v3を有効にし、ウェブアプリ用クライアントの承認済みオリジンに <code id="youtube-origin"></code> を登録してください。</p>
         <p>Googleの認証画面で、テストユーザーだけが利用できると表示された場合は、OAuthクライアントIDを作成したプロジェクトの <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Google Auth Platformの「対象」</a> を開きます。「テストユーザー」の「ユーザーを追加」で認証に使うGoogleアカウントのメールアドレスを保存し、認証画面を閉じてから同じアカウントで再試行してください。</p>
       </details>

@@ -5,7 +5,7 @@ function destination(name, id) {
   return name && id ? `${name}（${id}）` : name || id || '';
 }
 
-export function setupHighlightDialog() {
+export function setupHighlightDialog({ getDestination, getDefaultDestination }) {
   const byId = (id) => document.getElementById('highlight-' + id);
   const dialog = byId('dialog');
   const form = byId('form');
@@ -25,6 +25,20 @@ export function setupHighlightDialog() {
   let defaults;
   let picked;
   let reading;
+  let destinationHint;
+  let destinationEdited;
+  let privacyEdited;
+
+  function destinationFields(youtube) {
+    const chosen = youtube?.channelId ? youtube : null;
+    const target = chosen ?? getDefaultDestination();
+    destinationHint = chosen ? 'このMP4の投稿先' : target.channelId ? '前回の投稿先（要確認）' : '';
+    return {
+      channel: destination(target.channelTitle, target.channelId),
+      playlist: destination(target.playlistTitle, target.playlistId),
+      privacy: youtube?.privacy === 'private' ? 'private' : 'unlisted',
+    };
+  }
 
   function notice(text, error = false) {
     message.textContent = text;
@@ -39,7 +53,9 @@ export function setupHighlightDialog() {
   function setReading(request = null) {
     reading = request;
     copy.disabled = Boolean(request);
-    for (const key of ['path', ...matchFields]) fields.namedItem(key).disabled = Boolean(request);
+    for (const key of ['path', 'channel', 'playlist', 'privacy', ...matchFields]) {
+      fields.namedItem(key).disabled = Boolean(request);
+    }
   }
 
   function refresh() {
@@ -50,6 +66,7 @@ export function setupHighlightDialog() {
     byId('matchup').textContent = matchup;
     byId('detail').textContent = detail;
     byId('destination').textContent = [
+      destinationEdited ? '' : destinationHint,
       fields.privacy.selectedOptions[0].textContent,
       values.channel.trim() || '投稿時にチャンネルを確認',
       values.playlist.trim(),
@@ -59,9 +76,9 @@ export function setupHighlightDialog() {
       // If the original match is posted later, reflect its destination on
       // reopen unless the user chose a different one for the highlight.
       const draft = { ...values };
-      if (draft.channel === defaults.channel) {
+      if (draft.channel === defaults.channel && draft.playlist === defaults.playlist) {
         delete draft.channel;
-        if (draft.playlist === defaults.playlist) delete draft.playlist;
+        delete draft.playlist;
       }
       if (draft.privacy === defaults.privacy) delete draft.privacy;
       drafts.set(source.key, draft);
@@ -109,9 +126,10 @@ export function setupHighlightDialog() {
     setReading(request);
     preview.value = '';
     notice('MP4から試合情報を読み込んでいます…');
-    let info;
+    let info, youtube;
     try {
       info = await readMp4Match(file);
+      if (reading === request && !source.key) youtube = await getDestination(file);
     } catch {
       if (reading !== request) return;
       setReading();
@@ -128,9 +146,19 @@ export function setupHighlightDialog() {
     }
     if (!source.key) {
       const { match, from } = info ? { match: info.match, from: 'mp4' } : legacyMp4Match(file.name, source.match);
-      if (picked && (picked.filename !== file.name || picked.size !== file.size)) {
+      const changed = picked && (picked.filename !== file.name || picked.size !== file.size
+        || picked.channelId !== youtube?.channelId || picked.playlistId !== youtube?.playlistId);
+      if (changed) {
         for (const key of ['color', 'awayColor', 'periods', 'reference']) fields.namedItem(key).value = '';
+        destinationEdited = false;
+        privacyEdited = false;
       }
+      const target = destinationFields(youtube);
+      if (!destinationEdited) {
+        fields.channel.value = target.channel;
+        fields.playlist.value = target.playlist;
+      }
+      if (!privacyEdited) fields.privacy.value = target.privacy;
       for (const key of matchFields) fields.namedItem(key).value = match[key];
       showMatchNote({
         mp4: 'MP4から書き出し時の試合情報を読み込みました。',
@@ -140,12 +168,17 @@ export function setupHighlightDialog() {
       }[from]);
     }
     path.value = mp4Path(mp4Folder(path.value) || folder, file.name);
-    picked = { filename: file.name, size: file.size, titleDuration: info?.titleDuration };
+    picked = {
+      filename: file.name, size: file.size, titleDuration: info?.titleDuration,
+      channelId: youtube?.channelId, playlistId: youtube?.playlistId,
+    };
     refresh();
     notice('ファイル名を反映しました。保存先のフォルダも確認してください。');
   });
   form.addEventListener('input', (event) => {
     if (event.target === fields.channel) fields.playlist.value = '';
+    if (event.target === fields.channel || event.target === fields.playlist) destinationEdited = true;
+    if (event.target === fields.privacy) privacyEdited = true;
     if (event.target !== picker) refresh();
   });
   form.addEventListener('submit', async (event) => {
@@ -182,12 +215,12 @@ export function setupHighlightDialog() {
     picked = null;
     const { key, filename = '', match = {}, youtube = {}, downloadUrl } = options;
     const draft = key && drafts.get(key);
+    destinationEdited = draft?.channel !== undefined || draft?.playlist !== undefined;
+    privacyEdited = draft?.privacy !== undefined;
     defaults = {
       path: mp4Path(folder, filename), number: lastNumber, team: match.team,
       opponent: match.opponent, date: match.date, round: match.round, title: match.title,
-      channel: destination(youtube.channelTitle, youtube.channelId),
-      playlist: destination(youtube.playlistTitle, youtube.playlistId),
-      privacy: youtube.privacy === 'private' ? 'private' : 'unlisted',
+      ...destinationFields(youtube),
     };
     form.reset();
     for (const [key, value] of Object.entries({ ...defaults, ...draft })) fields.namedItem(key).value = value ?? '';
